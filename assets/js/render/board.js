@@ -370,7 +370,9 @@ export class Board {
         const up = !!st.up[id];
         const quat = restQuat(up, jit * 0.035, new THREE.Quaternion());
         // in a squared-up stack only the bottom card's shadow is visible; drawing them all turns it black
-        const shadow = !stacked || j === 0 || (!!spec.show && j >= n - spec.show);
+        // on slow (software-rendered) devices only the bottom card of each pile casts a soft shadow,
+        // which removes most of the transparent overdraw
+        const shadow = this.lowfx ? j === 0 : (!stacked || j === 0 || (!!spec.show && j >= n - spec.show));
         poses[id] = { pos, quat, up, pile: i, index: j, hidden: !!spec.hidden, shadow };
       }
     }

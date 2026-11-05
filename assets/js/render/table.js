@@ -156,7 +156,7 @@ export function makeRim(w, h, rimW = 0.75, rimH = 0.22) {
   geo.translate(0, -0.08, 0);
   const tex = getWoodTexture();
   tex.repeat.set(0.25, 0.25);
-  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.42, metalness: 0.05, color: 0xffffff });
+  const mat = new THREE.MeshLambertMaterial({ map: tex, color: 0xffffff });
   const mesh = new THREE.Mesh(geo, mat);
   return mesh;
 }
