@@ -220,7 +220,7 @@ export function checkAchievements() {
 }
 
 // ---------------------------------------------------------------- settings
-const DEFAULT_SETTINGS = { sound: true, autoCollect: true, tapToMove: true, tilt: true, bigIndex: false, lowfx: false, showTimer: true, back: 'royal', felt: 'green', leftHanded: false };
+const DEFAULT_SETTINGS = { sound: true, autoCollect: true, tapToMove: true, tilt: true, bigIndex: false, lowfx: false, showTimer: true, back: 'royal', felt: 'green', leftHanded: false, view: 'play' };
 export function settings() { return { ...DEFAULT_SETTINGS, ...store.get('settings', {}) }; }
 export function setSetting(k, v) {
   store.update('settings', (s) => ({ ...(s || {}), [k]: v }), {});

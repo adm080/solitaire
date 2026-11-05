@@ -4,7 +4,7 @@ import { createGame, applyMove, snapshot, restore, bestTarget, findSafeFoundatio
 import { hasUsefulMove } from '../engine/solver.js';
 import { randomDealNumber, dailyKey } from '../engine/rng.js';
 import { cardLabel } from '../engine/cards.js';
-import { Board, webglAvailable } from '../render/board.js';
+import { Board, webglAvailable, VIEWS } from '../render/board.js';
 import { BACK_THEMES } from '../render/cardart.js';
 import { FELT_THEMES } from '../render/table.js';
 import { sfx } from './sound.js';
@@ -94,7 +94,8 @@ export class GameController {
       this.boardEl.innerHTML = '<div class="no-webgl"><h2>Your browser can’t show the 3D table</h2><p>Please enable hardware acceleration or try a recent version of Chrome, Edge, Firefox or Safari.</p></div>';
       return;
     }
-    this.board = new Board(this.boardEl, this.boardHooks(), { tilt: this.settings.tilt, bigIndex: this.settings.bigIndex, back: this.settings.back, felt: this.settings.felt, lowfx: this.settings.lowfx });
+    this.board = new Board(this.boardEl, this.boardHooks(), { tilt: this.settings.tilt, bigIndex: this.settings.bigIndex, back: this.settings.back, felt: this.settings.felt, lowfx: this.settings.lowfx, view: this.settings.view || 'play' });
+    this.markView();
     this.observeInsets();
     this.bindKeys();
     prof.onProfile((P, evt) => { if (evt?.type === 'coins' || evt?.type === 'sync') this.renderHud(); });
@@ -116,6 +117,7 @@ export class GameController {
           </div>
           <div class="hud-stats" role="group" aria-label="Game information"></div>
           <div class="hud-right">
+            <div class="view-tabs" role="group" aria-label="Camera view">${Object.entries(VIEWS).map(([k, v], i) => `<button data-view="${k}" title="${v.label} view (${i + 1})">${v.label}</button>`).join('')}</div>
             <button class="deal-chip" title="Deal number — click to share or play a specific deal"><span class="deal-tag"></span><span class="deal-no"></span></button>
           </div>
         </div>
@@ -152,6 +154,7 @@ export class GameController {
     $('.rules-btn', this.root).addEventListener('click', () => this.openRules());
     $('.action-btn', this.root).addEventListener('click', () => this.doAction());
     $('.deal-chip', this.root).addEventListener('click', () => this.openDealMenu());
+    $('.view-tabs', this.root).addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) this.setView(b.dataset.view); });
   }
 
   observeInsets() {
@@ -914,6 +917,19 @@ export class GameController {
     });
   }
 
+  setView(name) {
+    if (!VIEWS[name]) return;
+    if (!this.settings.tilt) { prof.setSetting('tilt', true); this.settings = prof.settings(); this.board.opts.tilt = true; }
+    prof.setSetting('view', name);
+    this.settings = prof.settings();
+    this.board.setView(name);
+    this.markView();
+  }
+  markView() {
+    const cur = this.settings.tilt ? (this.settings.view || 'play') : 'top';
+    $$('.view-tabs [data-view]', this.root).forEach((b) => b.classList.toggle('on', b.dataset.view === cur));
+  }
+
   // ------------------------------------------------------------ menus
   openNewMenu(anchor) {
     const def = this.def;
@@ -1013,6 +1029,7 @@ export class GameController {
   applySettings() {
     this.settings = prof.settings();
     this.board.setTheme({ back: this.settings.back, felt: this.settings.felt, bigIndex: this.settings.bigIndex, tilt: this.settings.tilt });
+    this.markView();
     this.renderHud();
   }
 
@@ -1027,6 +1044,7 @@ export class GameController {
       else if (k === 'f') { e.preventDefault(); this.autoFinish(); }
       else if (k === 'n' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); this.newGame({ kind: 'random' }); }
       else if (k === 'escape') this.clearSelection();
+      else if (['1', '2', '3', '4'].includes(k)) this.setView(Object.keys(VIEWS)[+k - 1]);
     });
   }
 }

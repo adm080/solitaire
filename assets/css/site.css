@@ -185,6 +185,10 @@ kbd { padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255, 255, 255
 .stat .bar { height: 6px; margin-top: 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
 .stat .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--gold-d), var(--gold-2)); border-radius: 6px; transition: width 0.4s ease; }
 .hud-right { display: flex; align-items: center; gap: 8px; flex: none; }
+.view-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 11px; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line-soft); }
+.view-tabs button { height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 12.5px; font-weight: 700; }
+.view-tabs button:hover { color: var(--ink); background: rgba(255, 255, 255, 0.07); }
+.view-tabs button.on { background: linear-gradient(180deg, rgba(233, 191, 74, 0.3), rgba(233, 191, 74, 0.14)); color: var(--gold-2); box-shadow: inset 0 0 0 1px rgba(233, 191, 74, 0.5); }
 .deal-chip { display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; border-radius: 10px; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--line-soft); font-weight: 700; font-size: 13.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .deal-chip:hover { color: var(--ink); border-color: rgba(255, 255, 255, 0.25); }
 .deal-tag { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
@@ -264,7 +268,9 @@ kbd { padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255, 255, 255
   .variant-tabs a { padding: 5px 8px; font-size: 12.5px; }
   .deal-chip { height: 30px; padding: 0 8px; font-size: 12px; }
   .deal-tag { display: none; }
+  .view-tabs button { padding: 0 6px; font-size: 11.5px; height: 26px; }
 }
+@media (max-width: 420px) { .view-tabs button[data-view="low"], .view-tabs button[data-view="corner"] { display: none; } }
 @media (max-width: 380px) {
   .dbtn { width: 44px; }
   .big-btn { width: 70px; }

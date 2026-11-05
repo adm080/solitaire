@@ -1,16 +1,26 @@
 // The 3D card table: renderer, cards, layout → poses, animation, drag & drop, picking, hints, celebration.
 import * as THREE from 'three';
-import { renderCardCanvas, BACK_THEMES } from './cardart.js';
+import { BACK_THEMES, drawFace, drawBack, ART_W } from './cardart.js';
 import { makeFeltTexture, makeRim, slotTexture, glowTexture, shadowTexture, GLOW_PAD, SHADOW_PAD } from './table.js';
 import { faceKey } from '../engine/cards.js';
 
 export const CW = 1, CH = 1.4;
-const CT = 0.012, CR = 0.068, STEP = 0.0068;
-const DRAG_H = 0.55;
+// Card proportions, spacing and motion follow the Sonnet 5.5 reference table.
+const CT = 0.024, CR = 0.07, STEP = CT + 0.0024;
+const DRAG_LIFT = 0.32, MAX_STACK_H = 0.8;
+const DEG = Math.PI / 180;
+/** Camera presets, as in the reference: elevation above the table and azimuth. */
+export const VIEWS = {
+  play: { el: 60 * DEG, az: 0, label: 'Play' },
+  top: { el: 87 * DEG, az: 0, label: 'Top' },
+  low: { el: 36 * DEG, az: 0, label: 'Low' },
+  corner: { el: 42 * DEG, az: -34 * DEG, label: 'Corner' },
+};
 const TAU = Math.PI * 2;
 
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const smooth = (t) => { t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); };
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 // ---------------------------------------------------------------- geometry
@@ -54,8 +64,13 @@ function cardGeometry() {
   g.addGroup(idx[0].length, idx[1].length, 1);
   g.addGroup(idx[0].length + idx[1].length, idx[2].length, 2);
   g.computeBoundingSphere();
+  g.userData.ringN = N;
   return g;
 }
+
+// All card faces, the back design and the edge colour share one texture sheet, so every card is a
+// single draw call (52 faces + back + edge in an 8 x 7 grid).
+const ATLAS_COLS = 8, ATLAS_ROWS = 7, BACK_SLOT = 52, EDGE_SLOT = 53;
 
 const _e = new THREE.Euler(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
 const FLIP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
@@ -78,7 +93,7 @@ class CardView {
     this.tween = null;
     this.drag = null;
     this.phys = null;
-    this.hover = 0; this.hoverT = 0;
+    this.hover = 0; this.hoverT = 0; this.pulse = 0;
     this.lift = 0; this.liftT = 0;
     this.shake = 0;
     this.tiltX = 0; this.tiltZ = 0;
@@ -92,7 +107,11 @@ export class Board {
   constructor(container, hooks = {}, opts = {}) {
     this.el = container;
     this.hooks = hooks;
-    this.opts = { tilt: true, lowfx: false, bigIndex: false, back: 'royal', felt: 'green', ...opts };
+    this.opts = { tilt: true, lowfx: false, bigIndex: false, back: 'royal', felt: 'green', view: 'play', ...opts };
+    const v0 = VIEWS[this.opts.view] || VIEWS.play;
+    this.viewName = VIEWS[this.opts.view] ? this.opts.view : 'play';
+    this.viewEl = v0.el; this.viewAz = v0.az;
+    this.viewAnim = null;
     this.insets = { top: 0, bottom: 0, left: 0, right: 0 };
     this.cards = [];
     this.slots = [];
@@ -100,8 +119,6 @@ export class Board {
     this.stamps = [];
     this.confetti = null;
     this.badges = new Map();
-    this.faceTex = new Map();
-    this.faceMat = new Map();
     this.dirty = true;
     this.time = 0;
 
@@ -127,7 +144,7 @@ export class Board {
     renderer.toneMapping = THREE.NeutralToneMapping ?? THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
     renderer.autoClear = false;
-    renderer.setClearColor(0x050b08, 1);
+    renderer.setClearColor(0x030705, 1);
     this.renderer = renderer;
     // anisotropic filtering multiplies texture samples per pixel — skip it where rendering is done in software
     this.maxAniso = this.lowfx ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
@@ -135,20 +152,21 @@ export class Board {
     this.scene = new THREE.Scene();
     this.top = new THREE.Scene();
     for (const s of [this.scene, this.top]) {
-      s.add(new THREE.HemisphereLight(0xfff6e8, 0x1d2a22, 1.35));
-      const key = new THREE.DirectionalLight(0xffffff, 1.55);
-      key.position.set(-3.5, 10, 5.5);
+      s.add(new THREE.HemisphereLight(0xfff6ea, 0x6b7a66, 1.35));
+      const key = new THREE.DirectionalLight(0xfff1de, 2.25);
+      key.position.set(-6.5, 15, 8.5);
       s.add(key);
-      const fill = new THREE.DirectionalLight(0xffe9c9, 0.35);
-      fill.position.set(5, 4, -3);
+      const fill = new THREE.DirectionalLight(0xcfe0ff, 0.45);
+      fill.position.set(7, 9, -6);
       s.add(fill);
     }
     this.camera = new THREE.PerspectiveCamera(30, 1, 0.1, 400);
 
     // shared resources
     this.geo = cardGeometry();
-    this.edgeMat = new THREE.MeshLambertMaterial({ color: 0xf1ece0 });
-    this.backMat = new THREE.MeshLambertMaterial({ map: this.backTexture(this.opts.back) });
+    this.cardGeos = new Map();
+    this.buildAtlas();
+    this.cardMat = new THREE.MeshLambertMaterial({ map: this.atlasTex });
     this.shadowGeo = new THREE.PlaneGeometry(CW + SHADOW_PAD * 2, CH + SHADOW_PAD * 2).rotateX(-Math.PI / 2);
     this.shadowMat = new THREE.MeshBasicMaterial({ map: shadowTexture(), color: 0x000000, transparent: true, opacity: 0.5, depthWrite: false });
     this.shadowMatTop = new THREE.MeshBasicMaterial({ map: shadowTexture(), color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false, depthTest: false });
@@ -186,38 +204,66 @@ export class Board {
   }
 
   // ------------------------------------------------------------ textures & theme
-  backTexture(theme) {
-    const w = this.lowfx ? 256 : 384;
-    const t = new THREE.CanvasTexture(renderCardCanvas('back', BACK_THEMES[theme] ? theme : 'royal', 0, w));
+  buildAtlas() {
+    const maxTex = this.renderer.capabilities.maxTextureSize || 4096;
+    const want = this.lowfx ? 256 : (window.innerWidth > 1500 ? 448 : 384);
+    const cw = Math.floor(Math.min(want, maxTex / ATLAS_COLS, maxTex / ATLAS_ROWS / 1.4));
+    const ch = Math.round(cw * 1.4);
+    const c = document.createElement('canvas');
+    c.width = cw * ATLAS_COLS; c.height = ch * ATLAS_ROWS;
+    this.atlasCanvas = c; this.atlasCW = cw; this.atlasCH = ch;
+    for (let k = 0; k < 52; k++) this.drawAtlasSlot(k);
+    this.drawAtlasSlot(BACK_SLOT);
+    this.drawAtlasSlot(EDGE_SLOT);
+    const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = this.maxAniso;
-    return t;
+    this.atlasTex = t;
   }
-  faceMaterial(card) {
-    const key = faceKey(card);
-    let m = this.faceMat.get(key);
-    if (m) return m;
-    const w = this.lowfx ? 280 : (window.innerWidth > 1500 ? 448 : 384);
-    const tex = new THREE.CanvasTexture(renderCardCanvas('face', card.rank, card.suit, w, { bigIndex: this.opts.bigIndex }));
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    m = new THREE.MeshLambertMaterial({ map: tex });
-    this.faceMat.set(key, m);
-    return m;
+  drawAtlasSlot(k) {
+    const ctx = this.atlasCanvas.getContext('2d');
+    const cw = this.atlasCW, ch = this.atlasCH;
+    const x = (k % ATLAS_COLS) * cw, y = Math.floor(k / ATLAS_COLS) * ch;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x, y, cw, ch); ctx.clip();
+    if (k === EDGE_SLOT) { ctx.fillStyle = '#f1ece0'; ctx.fillRect(x, y, cw, ch); ctx.restore(); return; }
+    ctx.translate(x, y);
+    ctx.scale(cw / ART_W, cw / ART_W);
+    if (k === BACK_SLOT) drawBack(ctx, BACK_THEMES[this.opts.back] ? this.opts.back : 'royal');
+    else drawFace(ctx, (k % 13) + 1, Math.floor(k / 13), { bigIndex: this.opts.bigIndex });
+    ctx.restore();
+  }
+  /** Card geometry whose UVs point at one face of the atlas (shared by identical cards). */
+  cardGeo(card) {
+    const fk = faceKey(card);
+    let g = this.cardGeos.get(fk);
+    if (g) return g;
+    g = this.geo.clone();
+    g.clearGroups();
+    const uv = g.attributes.uv, base = this.geo.attributes.uv, N = this.geo.userData.ringN;
+    const pu = 1.5 / this.atlasCW, pv = 1.5 / this.atlasCH;
+    const slot = (k, u, v) => {
+      const col = k % ATLAS_COLS, row = Math.floor(k / ATLAS_COLS);
+      return [(col + pu + u * (1 - 2 * pu)) / ATLAS_COLS, 1 - (row + pv + (1 - v) * (1 - 2 * pv)) / ATLAS_ROWS];
+    };
+    for (let i = 0; i < uv.count; i++) {
+      const out = i <= N ? slot(fk, base.getX(i), base.getY(i)) : i <= 2 * N + 1 ? slot(BACK_SLOT, base.getX(i), base.getY(i)) : slot(EDGE_SLOT, 0.5, 0.5);
+      uv.setXY(i, out[0], out[1]);
+    }
+    uv.needsUpdate = true;
+    this.cardGeos.set(fk, g);
+    return g;
   }
   setTheme({ felt, back, bigIndex, tilt } = {}) {
     if (back && back !== this.opts.back) {
       this.opts.back = back;
-      const old = this.backMat.map;
-      this.backMat.map = this.backTexture(back);
-      this.backMat.needsUpdate = true;
-      old?.dispose();
+      this.drawAtlasSlot(BACK_SLOT);
+      this.atlasTex.needsUpdate = true;
     }
     if (bigIndex !== undefined && bigIndex !== this.opts.bigIndex) {
       this.opts.bigIndex = bigIndex;
-      for (const m of this.faceMat.values()) { m.map.dispose(); m.dispose(); }
-      this.faceMat.clear();
-      if (this.st) this.cards.forEach((cv) => { cv.mesh.material[0] = this.faceMaterial(this.st.cards[cv.id]); });
+      for (let k = 0; k < 52; k++) this.drawAtlasSlot(k);
+      this.atlasTex.needsUpdate = true;
     }
     if (tilt !== undefined) this.opts.tilt = tilt;
     if (felt && felt !== this.opts.felt) { this.opts.felt = felt; this.tableKey = null; }
@@ -234,9 +280,9 @@ export class Board {
     this.clearHint();
     this.clearCelebration();
     this.selected.clear();
-    for (const cv of this.cards) { cv.mesh.parent?.remove(cv.mesh); cv.shadow.parent?.remove(cv.shadow); }
+    for (const cv of this.cards) { cv.mesh.parent?.remove(cv.mesh); cv.shadow.parent?.remove(cv.shadow); cv.mesh.material.dispose(); }
     this.cards = st.cards.map((card, id) => {
-      const mesh = new THREE.Mesh(this.geo, [this.faceMaterial(card), this.backMat, this.edgeMat]);
+      const mesh = new THREE.Mesh(this.cardGeo(card), this.cardMat.clone());
       mesh.userData.card = id;
       const shadow = new THREE.Mesh(this.shadowGeo, this.shadowMat);
       shadow.renderOrder = -1;
@@ -265,7 +311,9 @@ export class Board {
     const w = Math.max(50, this.width - this.insets.left - this.insets.right);
     const h = Math.max(50, this.height - this.insets.top - this.insets.bottom);
     // perspective tilt foreshortens depth: allow a slightly taller board
-    return (w / h) * (this.opts.tilt ? 0.93 : 1);
+    // perspective foreshortens depth: allow a taller board the lower the camera sits
+    const el = this.opts.tilt ? this.viewEl : Math.PI / 2;
+    return (w / h) * clamp(0.55 + 0.45 * Math.sin(el), 0.75, 1);
   }
 
   /** Extents of the table plane (y = 0) visible through the camera. */
@@ -313,7 +361,16 @@ export class Board {
     for (let i = 0; i < p.count; i++) { uv.setXY(i, p.getX(i) / fw + 0.5, p.getY(i) / fh + 0.5); }
     g.rotateX(-Math.PI / 2);
     // lighting is baked into the felt texture (lamp pool + vignette), so it needs no per-pixel shading
-    this.feltMesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: tex, color: 0xe8e8e8 }));
+    // Raw pass-through shader: the texture already holds final display colours (lamp pool, vignette),
+    // so skip colour decoding, tone mapping and lighting — the felt covers most of the screen.
+    tex.colorSpace = THREE.NoColorSpace;
+    const feltMat = new THREE.ShaderMaterial({
+      uniforms: { map: { value: tex } },
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'uniform sampler2D map; varying vec2 vUv; void main() { vec3 c = texture2D(map, vUv).rgb; gl_FragColor = vec4(min(vec3(1.0), 1.5 * pow(c, vec3(1.8))), 1.0); }',
+    });
+    feltMat.map = tex;
+    this.feltMesh = new THREE.Mesh(g, feltMat);
     this.feltMesh.position.set(fcx, 0, fcz);
     this.feltMesh.userData.felt = true;
     this.scene.add(this.feltMesh);
@@ -350,7 +407,7 @@ export class Board {
       if (fan !== 'none' && n > 1) {
         // tall (portrait) boards have room to spread columns out, which keeps small cards readable
         const spread = fan === 'down' && !spec.show ? clamp((this.bh / this.bw) * 0.95, 1, 1.5) : 1;
-        const fu = (spec.fu ?? 0.34) * spread, fd = (spec.fd ?? 0.16) * Math.min(spread, 1.2);
+        const fu = (spec.fu ?? 0.40) * spread, fd = (spec.fd ?? 0.17) * Math.min(spread, 1.2);
         const startFan = spec.show ? Math.max(0, n - spec.show) : 0;
         let total = 0;
         for (let j = 1; j < n; j++) {
@@ -367,14 +424,16 @@ export class Board {
         dx = fan === 'right' ? 1 : fan === 'left' ? -1 : 0;
         dz = fan === 'down' ? 1 : fan === 'up' ? -1 : 0;
       }
-      const tight = (spec.fu ?? 0.34) < 0.12 && (spec.fd ?? 0.16) < 0.12;
+      const tight = (spec.fu ?? 0.40) < 0.12 && (spec.fd ?? 0.17) < 0.12;
       const stacked = fan === 'none' || !!spec.show || tight;
+      // thick cards like the reference; very deep piles (two-deck stocks) are squeezed so they don't tower
+      const step = stacked ? Math.min(STEP, MAX_STACK_H / Math.max(1, n)) : STEP;
       let acc = 0;
       for (let j = 0; j < n; j++) {
         acc += offs[j];
         const id = pile[j];
         const jit = fan === 'none' || spec.show ? (hash01(id) - 0.5) : 0;
-        const pos = new THREE.Vector3(X0 + dx * acc + jit * 0.012, base + j * STEP, Z0 + dz * acc + (jit ? (hash01(id + 7) - 0.5) * 0.012 : 0));
+        const pos = new THREE.Vector3(X0 + dx * acc + jit * 0.012, base + j * step, Z0 + dz * acc + (jit ? (hash01(id + 7) - 0.5) * 0.012 : 0));
         const up = !!st.up[id];
         const quat = restQuat(up, jit * 0.035, new THREE.Quaternion());
         // in a squared-up stack only the bottom card's shadow is visible; drawing them all turns it black
@@ -394,13 +453,23 @@ export class Board {
     this.poses = poses;
     this.posesReady = true;
     this.where = poses.map((p) => [p.pile, p.index]);
-    const speed = opts.fast ? 0.7 : 1;
+    // lowest index per destination pile among arriving cards, so a run lands one card after another
+    const firstMoved = new Map();
+    for (const cv of this.cards) {
+      const pr = cv.rest, p = poses[cv.id];
+      if (!p || !pr || pr.pile === p.pile) continue;
+      const f = firstMoved.get(p.pile);
+      if (f === undefined || p.index < f) firstMoved.set(p.pile, p.index);
+    }
+    const dropped = this.justDropped || null;
+    this.justDropped = null;
     for (const cv of this.cards) {
       const pose = poses[cv.id];
       if (!pose) continue;
       if (cv.drag) continue;
       if (cv.phys) { cv.phys = null; }
-      const changed = !cv.rest || cv.rest.up !== pose.up || cv.rest.pos.distanceToSquared(pose.pos) > 1e-7 || cv.rest.quat.angleTo(pose.quat) > 1e-4;
+      const prev = cv.rest;
+      const changed = !prev || prev.up !== pose.up || prev.pos.distanceToSquared(pose.pos) > 1e-7 || prev.quat.angleTo(pose.quat) > 1e-4 || !!opts.returning?.has(cv.id);
       cv.rest = pose;
       cv.hidden = pose.hidden;
       if (opts.instant) {
@@ -409,25 +478,34 @@ export class Board {
         this.setLayer(cv, 0);
         continue;
       }
-      if (!changed && !cv.tween) continue;
-      if (!changed && cv.tween) continue;
-      const delay = opts.delays ? opts.delays.get(cv.id) || 0 : 0;
-      this.startTween(cv, pose, delay, speed, opts);
+      if (!changed) continue;
+      const extra = opts.delays ? opts.delays.get(cv.id) || 0 : 0;
+      const moved = !prev || prev.pile !== pose.pile;
+      const flipping = prev && prev.up !== pose.up;
+      let prm;
+      if (opts.deal) prm = { dur: 0.56, arc: 0.8, delay: extra, ease: easeInOut };
+      else if (opts.returning?.has(cv.id)) prm = { dur: 0.36, arc: 0.12, delay: opts.returning.get(cv.id) * 0.02, ease: easeInOut, wobble: opts.wobble ? 0.09 : 0 };
+      else if (dropped?.has(cv.id)) prm = { dur: 0.28, arc: 0.06, delay: 0, ease: easeOut };
+      else if (moved) prm = { dur: opts.fast ? 0.3 : 0.5, arc: 0.45, delay: extra + (pose.index - (firstMoved.get(pose.pile) ?? pose.index)) * 0.05, ease: easeInOut };
+      else if (flipping) prm = { dur: 0.5, arc: 0.8, delay: opts.fast ? 0.05 : 0.18, ease: easeInOut };
+      else prm = { dur: 0.3, arc: 0, delay: extra, ease: easeOut };
+      this.startTween(cv, pose, prm);
     }
     this.dirty = true;
   }
 
-  startTween(cv, pose, delay, speed = 1, opts = {}) {
+  startTween(cv, pose, prm) {
     const from = cv.pos.clone(), fromQ = cv.quat.clone();
-    const dist = Math.hypot(pose.pos.x - from.x, pose.pos.z - from.z);
-    const flip = Math.abs(fromQ.angleTo(pose.quat)) > 1.2;
-    let dur = clamp(0.2 + dist * 0.035, 0.2, 0.5) * speed;
-    let arc = Math.min(0.8, 0.06 + dist * 0.055);
-    if (flip) { dur = Math.max(dur, 0.36 * speed); arc = Math.max(arc, 0.56); }
-    if (opts.deal) { dur = 0.42; arc = 0.25 + dist * 0.02; }
+    let qm = null, arc = prm.arc;
+    if (fromQ.angleTo(pose.quat) > 1.2) {
+      // flip through the card's edge, towards the direction of travel (as in the reference)
+      const dir = pose.pos.x >= from.x ? 1 : -1;
+      qm = fromQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), dir * Math.PI / 2));
+      arc = Math.max(arc, 0.55);
+    }
     // keep arcs above whatever is underneath the path
     arc += Math.max(0, pose.pos.y - from.y) * 0.5;
-    cv.tween = { from, fromQ, t: 0, dur, delay, arc, flip };
+    cv.tween = { from, fromQ, qm, t: 0, dur: prm.dur, delay: prm.delay || 0, arc, ease: prm.ease || easeInOut, wobble: prm.wobble || 0 };
     this.setLayer(cv, 1);
   }
 
@@ -454,9 +532,9 @@ export class Board {
       if (kind === 'stock') continue;
       if (st.p[i][k] !== undefined) order.push(st.p[i][k]);
     }
-    const step = Math.min(0.032, 1.6 / Math.max(1, order.length));
+    const step = Math.min(0.068, 2.2 / Math.max(1, order.length));
     const delays = new Map();
-    order.forEach((id, k) => delays.set(id, 0.08 + k * step));
+    order.forEach((id, k) => delays.set(id, 0.12 + k * step));
     // place all cards face-down at the source
     this.cards.forEach((cv, k) => {
       cv.tween = null; cv.drag = null; cv.phys = null;
@@ -465,8 +543,8 @@ export class Board {
       cv.rest = null;
     });
     this.sync(st, { delays, deal: true });
-    for (const cv of this.cards) if (cv.tween && poses[cv.id] && st.specs[poses[cv.id].pile].kind === 'stock') { cv.tween.dur = 0.3; cv.tween.delay = 0; }
-    return 0.08 + order.length * step + 0.45;
+    for (const cv of this.cards) if (cv.tween && poses[cv.id] && st.specs[poses[cv.id].pile].kind === 'stock') { cv.tween.dur = 0.3; cv.tween.delay = 0; cv.tween.arc = 0.1; }
+    return 0.12 + order.length * step + 0.56;
   }
 
   // ------------------------------------------------------------ camera
@@ -481,6 +559,17 @@ export class Board {
       this.relayoutT = setTimeout(() => this.layoutBoard(true), 60);
     }
     this.fitCamera();
+    this.dirty = true;
+  }
+
+  /** Switch camera preset (Play / Top / Low / Corner) with a smooth move. */
+  setView(name, animate = true) {
+    const v = VIEWS[name];
+    if (!v) return;
+    this.viewName = name;
+    this.opts.view = name;
+    if (!animate) { this.viewEl = v.el; this.viewAz = v.az; this.viewAnim = null; this.layoutBoard(false); return; }
+    this.viewAnim = { fromEl: this.viewEl, fromAz: this.viewAz, toEl: v.el, toAz: v.az, t: 0 };
     this.dirty = true;
   }
 
@@ -518,16 +607,17 @@ export class Board {
     const pad = Math.min(W, H) < 500 ? 6 : 14;
     const availW = Math.max(40, W - ins.left - ins.right - pad * 2);
     const availH = Math.max(40, H - ins.top - ins.bottom - pad * 2);
-    const tilt = this.opts.tilt ? (W < H ? 0.18 : 0.27) : 0.0001;
+    const tilt = this.opts.tilt ? Math.max(0.0001, Math.PI / 2 - this.viewEl) : 0.0001;
+    const az = this.opts.tilt ? this.viewAz : 0;
     this.tiltAngle = tilt;
-    cam.fov = 26;
+    cam.fov = 30;
     cam.aspect = W / H;
     cam.clearViewOffset();
     const hx = this.bw / 2 + 0.06, hz = this.bh / 2 + 0.06;
     const pts = [];
     for (const x of [-hx, hx]) for (const z of [-hz, hz]) for (const y of [0, 0.25]) pts.push(new THREE.Vector3(x, y, z));
     const place = (D) => {
-      cam.position.set(0, D * Math.cos(tilt), D * Math.sin(tilt));
+      cam.position.set(D * Math.sin(tilt) * Math.sin(az), D * Math.cos(tilt), D * Math.sin(tilt) * Math.cos(az));
       cam.up.set(0, 1, 0);
       cam.lookAt(0, 0, 0);
       cam.updateProjectionMatrix();
@@ -621,7 +711,7 @@ export class Board {
     if (this.hint) {
       for (const g of this.hint.glows) { g.parent?.remove(g); g.material.dispose(); }
       if (this.hint.line) { this.hint.line.parent?.remove(this.hint.line); this.hint.line.geometry.dispose(); }
-      for (const id of this.hint.lift || []) { const cv = this.cards[id]; if (cv) cv.liftT = this.selected.has(id) ? 0.1 : 0; }
+      for (const id of this.hint.lift || []) { const cv = this.cards[id]; if (cv) cv.pulse = 0; }
     }
     this.hint = null;
     if (this.bubble) { this.bubble.el.remove(); this.bubble = null; }
@@ -632,10 +722,11 @@ export class Board {
     this.clearHint();
     const glows = [];
     const follow = [];
-    for (const id of cards) { const g = this.glowMesh(color); this.top.add(g); glows.push(g); follow.push({ g, id }); this.cards[id].liftT = 0.08; }
+    cards = cards.slice();
+    for (const id of cards) this.cards[id].pulse = 1;
     let targetPos = null;
     if (target >= 0) {
-      const g = this.glowMesh(0x7dffb0);
+      const g = this.glowMesh(0xffe08a);
       const p = this.st.p[target];
       if (p.length) follow.push({ g, id: p[p.length - 1] });
       else { const s = this.lay.piles[target]; g.position.set(s.x - this.cx, 0.004 + (s.z || 0), s.y - this.cz); }
@@ -643,14 +734,15 @@ export class Board {
       targetPos = this.pileAnchor(target);
     }
     if (pile >= 0) {
-      const g = this.glowMesh(color);
+      const g = this.glowMesh(0xffe08a);
       const p = this.st.p[pile];
-      if (p.length) follow.push({ g, id: p[p.length - 1] });
+      if (p.length) { follow.push({ g, id: p[p.length - 1] }); this.cards[p[p.length - 1]].pulse = 1; cards.push(p[p.length - 1]); }
       else { const s = this.lay.piles[pile]; g.position.set(s.x - this.cx, 0.004 + (s.z || 0), s.y - this.cz); }
       this.top.add(g); glows.push(g);
     }
     let line = null;
-    if (cards.length && targetPos) {
+    void color; void targetPos;
+    if (false) {
       const a = this.cards[cards[0]].rest.pos.clone(), b = targetPos.clone();
       a.y += 0.1; b.y += 0.1;
       const mid = a.clone().lerp(b, 0.5); mid.y += 0.6 + a.distanceTo(b) * 0.15;
@@ -839,11 +931,15 @@ export class Board {
     this.dragging = { pile, index, ids, targets, grab: new THREE.Vector3(first.pos.x - grab.x, 0, first.pos.z - grab.z), best: -1 };
     ids.forEach((id, j) => {
       const cv = this.cards[id];
-      const rel = cv.rest ? cv.rest.pos.clone().sub(first.rest.pos) : new THREE.Vector3();
+      const prev = j ? this.cards[ids[j - 1]] : null;
       cv.tween = null;
-      cv.drag = { rel, lag: j, vx: 0, vz: 0 };
+      cv.drag = j === 0
+        ? { k: 21, lead: null }
+        : { k: 27, lead: prev, dx: cv.rest && prev.rest ? cv.rest.pos.x - prev.rest.pos.x : 0, dz: cv.rest && prev.rest ? cv.rest.pos.z - prev.rest.pos.z : 0 };
       this.setLayer(cv, 1);
     });
+    // every legal destination glows green while dragging (as in the reference)
+    this.dragGlows = targets.map((t) => { const g = this.glowMesh(0x8cffb4); g.userData.pile = t; this.top.add(g); return g; });
     this.hooks.dragStart?.(pile, index);
     this.dirty = true;
   }
@@ -857,9 +953,18 @@ export class Board {
       this.setDropGlow(-1);
       this.canvas.style.cursor = 'default';
       for (const id of dr.ids) this.cards[id].drag = null;
+      for (const g of this.dragGlows || []) { g.parent?.remove(g); g.material.dispose(); }
+      this.dragGlows = null;
       const target = cancel ? -1 : dr.best;
+      this.justDropped = new Set(dr.ids);
       const ok = target >= 0 && this.hooks.drop?.(dr.pile, dr.index, target);
-      if (!ok) { this.sync(this.st); if (target < 0 && !cancel) this.hooks.dropMiss?.(dr.pile, dr.index); }
+      if (!ok) {
+        // slide back, with a little wobble
+        this.justDropped = null;
+        const returning = new Map(dr.ids.map((id, i) => [id, i]));
+        this.sync(this.st, { returning, wobble: !cancel });
+        if (target < 0 && !cancel) this.hooks.dropMiss?.(dr.pile, dr.index);
+      }
       return;
     }
     if (cancel) return;
@@ -952,22 +1057,35 @@ export class Board {
     this.dirty = false;
     const m4 = new THREE.Matrix4();
 
+    if (this.viewAnim) {
+      const va = this.viewAnim;
+      va.t = Math.min(1, va.t + dt / 0.7);
+      const k = smooth(va.t);
+      this.viewEl = va.fromEl + (va.toEl - va.fromEl) * k;
+      this.viewAz = va.fromAz + (va.toAz - va.fromAz) * k;
+      this.fitCamera();
+      active = true;
+      if (va.t >= 1) { this.viewAnim = null; this.layoutBoard(true); }
+    }
     if (this.dragging) {
       active = true;
       const dr = this.dragging;
       this.raycaster.setFromCamera(this.pointer, this.camera);
-      const pp = this.planePoint(DRAG_H) || new THREE.Vector3();
-      dr.ids.forEach((id, j) => {
-        const cv = this.cards[id];
-        const tx = pp.x + dr.grab.x + cv.drag.rel.x, tz = pp.z + dr.grab.z + cv.drag.rel.z;
-        const k = 1 - Math.exp(-dt * (34 - Math.min(j, 6) * 3.5));
+      const lead = this.cards[dr.ids[0]];
+      const liftY = (lead.rest ? lead.rest.pos.y : 0) + DRAG_LIFT + 0.1;
+      const pp = this.planePoint(liftY) || new THREE.Vector3();
+      dr.ids.forEach((id) => {
+        const cv = this.cards[id], d = cv.drag;
+        const k = 1 - Math.exp(-dt * d.k);
         const px = cv.pos.x, pz = cv.pos.z;
-        cv.pos.x += (tx - cv.pos.x) * k;
-        cv.pos.z += (tz - cv.pos.z) * k;
-        cv.pos.y += (DRAG_H + j * 0.02 - cv.pos.y) * (1 - Math.exp(-dt * 18));
+        let tx, ty, tz;
+        if (!d.lead) { tx = pp.x + dr.grab.x; ty = liftY; tz = pp.z + dr.grab.z; }
+        else { tx = d.lead.pos.x + d.dx; ty = d.lead.pos.y + STEP + 0.003; tz = d.lead.pos.z + d.dz; }
+        cv.pos.x += (tx - cv.pos.x) * k; cv.pos.y += (ty - cv.pos.y) * k; cv.pos.z += (tz - cv.pos.z) * k;
         const vx = (cv.pos.x - px) / Math.max(dt, 1e-3), vz = (cv.pos.z - pz) / Math.max(dt, 1e-3);
-        cv.tiltZ += (clamp(-vx * 0.035, -0.32, 0.32) - cv.tiltZ) * (1 - Math.exp(-dt * 12));
-        cv.tiltX += (clamp(vz * 0.035, -0.32, 0.32) - cv.tiltX) * (1 - Math.exp(-dt * 12));
+        cv.tiltZ += (-vx * 0.012 - cv.tiltZ) * Math.min(1, dt * 10);
+        cv.tiltX += (vz * 0.012 - cv.tiltX) * Math.min(1, dt * 10);
+        cv.tiltZ = clamp(cv.tiltZ, -0.35, 0.35); cv.tiltX = clamp(cv.tiltX, -0.35, 0.35);
         const restUp = cv.rest ? cv.rest.up : true;
         restQuat(restUp, 0, cv.quat);
         _e.set(cv.tiltX, 0, cv.tiltZ, 'XYZ');
@@ -975,15 +1093,12 @@ export class Board {
       });
       const best = this.resolveDrop();
       dr.best = best;
-      if (best >= 0) {
-        const pile = this.st.p[best];
-        let p;
-        if (pile.length) p = this.poses[pile[pile.length - 1]].pos;
-        else { const s = this.lay.piles[best]; p = _v.set(s.x - this.cx, 0.004 + (s.z || 0), s.y - this.cz); }
-        this.setDropGlow(best);
-        this.dropGlow.position.set(p.x, p.y - 0.004, p.z);
-        this.dropGlow.material.opacity = 0.65 + 0.3 * Math.sin(this.time * 9);
-      } else this.setDropGlow(-1);
+      for (const g of this.dragGlows || []) {
+        const t = g.userData.pile, pile = this.st.p[t];
+        if (pile.length) { const p = this.poses[pile[pile.length - 1]].pos; g.position.set(p.x, p.y + CT / 2 + 0.006, p.z); }
+        else { const sp = this.lay.piles[t]; g.position.set(sp.x - this.cx, 0.006 + (sp.z || 0), sp.y - this.cz); }
+        g.material.opacity = (t === best ? 1 : 0.5) * (0.6 + 0.4 * Math.sin(this.time * 6));
+      }
     }
 
     for (const cv of this.cards) {
@@ -994,11 +1109,16 @@ export class Board {
         moving = true;
         if (tw.t >= tw.delay) {
           const raw = Math.min(1, (tw.t - tw.delay) / tw.dur);
-          const e = easeOut(raw);
+          const e = tw.ease(raw);
           const r = cv.rest;
           cv.pos.lerpVectors(tw.from, r.pos, e);
-          cv.pos.y += tw.arc * Math.sin(Math.PI * Math.min(1, raw * 1.05));
-          cv.quat.slerpQuaternions(tw.fromQ, r.quat, tw.flip ? easeInOut(raw) : e);
+          cv.pos.y += tw.arc * Math.sin(Math.PI * raw);
+          if (tw.wobble) cv.pos.x += tw.wobble * Math.sin(raw * 22) * (1 - raw) * (1 - raw);
+          const rr = smooth((raw - 0.05) / 0.9);
+          if (tw.qm) {
+            if (rr < 0.5) cv.quat.slerpQuaternions(tw.fromQ, tw.qm, rr * 2);
+            else cv.quat.slerpQuaternions(tw.qm, r.quat, rr * 2 - 1);
+          } else cv.quat.slerpQuaternions(tw.fromQ, r.quat, rr);
           if (raw >= 1) {
             cv.tween = null;
             cv.pos.copy(r.pos); cv.quat.copy(r.quat);
@@ -1019,7 +1139,7 @@ export class Board {
           ph.stampT += dt;
           if (!this.lowfx && ph.stampT > 0.045 && this.stamps.length < 700 && Math.abs(cv.pos.x) < this.bw) {
             ph.stampT = 0;
-            const s = new THREE.Mesh(this.geo, cv.mesh.material);
+            const s = new THREE.Mesh(cv.mesh.geometry, cv.mesh.material);
             s.position.copy(cv.pos); s.quaternion.copy(cv.quat);
             this.scene.add(s);
             this.stamps.push(s);
@@ -1027,9 +1147,19 @@ export class Board {
         }
       } else if (!cv.drag && cv.rest) {
         // ease hover / lift / shake
-        cv.hover += (cv.hoverT - cv.hover) * (1 - Math.exp(-dt * 14));
+        cv.hover += (cv.hoverT - cv.hover) * Math.min(1, dt * 16);
+        if (Math.abs(cv.hoverT - cv.hover) < 0.02) cv.hover = cv.hoverT;
         cv.lift += (cv.liftT - cv.lift) * (1 - Math.exp(-dt * 12));
-        const extra = cv.hover * 0.035 + cv.lift;
+        let extra = cv.hover * 0.06 + cv.lift;
+        let er = 0.05 * cv.hover, eg = 0.05 * cv.hover, eb = 0.035 * cv.hover;
+        if (cv.pulse > 0) {
+          const ps = 0.5 + 0.5 * Math.sin(this.time * 7);
+          extra += 0.05 * ps * cv.pulse;
+          er += 0.42 * ps * cv.pulse; eg += 0.32 * ps * cv.pulse; eb += 0.04 * ps * cv.pulse;
+          moving = true;
+        }
+        const em = cv.mesh.material.emissive;
+        if (em.r !== er || em.g !== eg || em.b !== eb) { em.setRGB(er, eg, eb); moving = true; }
         const sh = cv.shake > 0 ? Math.sin(cv.shake * 60) * 0.05 * (cv.shake / 0.4) : 0;
         if (cv.shake > 0) cv.shake = Math.max(0, cv.shake - dt);
         const ty = cv.rest.pos.y + extra;
