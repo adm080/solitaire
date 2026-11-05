@@ -141,8 +141,8 @@ export class Board {
 
     // shared resources
     this.geo = cardGeometry();
-    this.edgeMat = new THREE.MeshStandardMaterial({ color: 0xf1ece0, roughness: 0.7 });
-    this.backMat = new THREE.MeshStandardMaterial({ roughness: 0.55, map: this.backTexture(this.opts.back) });
+    this.edgeMat = new THREE.MeshLambertMaterial({ color: 0xf1ece0 });
+    this.backMat = new THREE.MeshLambertMaterial({ map: this.backTexture(this.opts.back) });
     this.shadowGeo = new THREE.PlaneGeometry(CW + SHADOW_PAD * 2, CH + SHADOW_PAD * 2).rotateX(-Math.PI / 2);
     this.shadowMat = new THREE.MeshBasicMaterial({ map: shadowTexture(), color: 0x000000, transparent: true, opacity: 0.5, depthWrite: false });
     this.shadowMatTop = new THREE.MeshBasicMaterial({ map: shadowTexture(), color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false, depthTest: false });
@@ -194,7 +194,7 @@ export class Board {
     const tex = new THREE.CanvasTexture(renderCardCanvas('face', card.rank, card.suit, w, { bigIndex: this.opts.bigIndex }));
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = this.maxAniso;
-    m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 });
+    m = new THREE.MeshLambertMaterial({ map: tex });
     this.faceMat.set(key, m);
     return m;
   }
@@ -305,7 +305,7 @@ export class Board {
     const p = g.attributes.position, uv = g.attributes.uv;
     for (let i = 0; i < p.count; i++) { uv.setXY(i, p.getX(i) / fw + 0.5, p.getY(i) / fh + 0.5); }
     g.rotateX(-Math.PI / 2);
-    this.feltMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 }));
+    this.feltMesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex }));
     this.feltMesh.position.set(fcx, 0, fcz);
     this.feltMesh.userData.felt = true;
     this.scene.add(this.feltMesh);
