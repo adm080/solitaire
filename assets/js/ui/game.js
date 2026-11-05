@@ -172,7 +172,59 @@ export class GameController {
     if (saved && !saved.won && saved.snap) {
       try { return this.resume(saved); } catch (e) { console.warn('resume failed', e); }
     }
-    this.newGame({ kind: this.def.vegas ? 'random' : 'random' });
+    // Vegas: never charge just for visiting — show the table and let the player buy in
+    if (this.def.vegas) return this.showBuyIn();
+    this.newGame({ kind: 'random' });
+  }
+
+  /** Vegas table intro: deck stacked on the felt, stakes, and a Deal button that takes the buy-in. */
+  showBuyIn() {
+    this.preview = true;
+    const st = createGame(this.def, this.makeOpts(), randomDealNumber());
+    this.st = st;
+    this.seed = st.seed;
+    this.board.setGame(st, { watermark: this.def.short });
+    this.board.stackAll(st);
+    this.loading(false);
+    this.renderHud();
+    this.renderDealChip('preview');
+    let el = $('.buyin', this.root);
+    if (!el) { el = document.createElement('div'); el.className = 'buyin'; this.boardEl.appendChild(el); }
+    const render = () => {
+      const cur = store.get('stake:' + this.id, 'std');
+      const o = this.makeOpts();
+      const maxWin = this.def.family === 'klondike' ? o.payout * 52 : null;
+      el.innerHTML = `<div class="buyin-card">
+        <div class="eyebrow">♦ Vegas table</div>
+        <h2>${esc(this.def.short)}</h2>
+        <div class="stake-pills">${prof.STAKES.map((s) => {
+          const ok = prof.stakeUnlocked(s);
+          return `<button class="stake-pill ${cur === s.id && ok ? 'on' : ''}" data-stake="${s.id}" ${ok ? '' : 'disabled'} title="${ok ? '' : `Unlocks at level ${s.level}`}"><b>${s.mult}×</b><small>${ok ? esc(s.name) : `Lv ${s.level}`}</small></button>`;
+        }).join('')}</div>
+        <div class="buyin-facts">
+          <div><small>Buy-in</small><b>${COIN_SVG}${fmt(o.buyIn)}</b></div>
+          <div><small>Pays</small><b>${fmt(o.payout)}<span class="muted"> / card</span></b></div>
+          ${maxWin ? `<div><small>Full table</small><b class="pos">+${fmt(maxWin - o.buyIn)}</b></div>` : ''}
+          <div><small>Your coins</small><b>${fmt(prof.coins())}</b></div>
+        </div>
+        <button class="btn gold big deal-btn">${ICON.cards}<span>Deal — ${fmt(o.buyIn)} coins</span></button>
+        <p class="muted small">Coins are just for fun. Collect a free bonus every day.</p>
+      </div>`;
+    };
+    render();
+    el.hidden = false;
+    el.onclick = (e) => {
+      const sb = e.target.closest('[data-stake]');
+      if (sb) { store.set('stake:' + this.id, sb.dataset.stake); render(); return; }
+      if (e.target.closest('.deal-btn')) {
+        if (prof.coins() < this.makeOpts().buyIn) { this.noCoins(this.makeOpts().buyIn); return; }
+        el.hidden = true;
+        this.preview = false;
+        this.newGame({ kind: 'random' });
+      }
+    };
+    this.unsubBuyIn?.();
+    this.unsubBuyIn = prof.onProfile(() => { if (!el.hidden) render(); });
   }
 
   stakeMult() {
@@ -228,6 +280,9 @@ export class GameController {
     }
     this.daily = daily;
     this.winnable = winnable;
+    this.preview = false;
+    const bi = $('.buyin', this.root);
+    if (bi) bi.hidden = true;
     this.startState(createGame(this.def, opts, seed), { kind });
   }
 
@@ -318,7 +373,7 @@ export class GameController {
   // ------------------------------------------------------------ board hooks
   boardHooks() {
     return {
-      canDrag: (p, i) => !this.won && !this.finishing && this.st && this.st.def.canDrag(this.st, p, i),
+      canDrag: (p, i) => !this.won && !this.finishing && !this.preview && this.st && this.st.def.canDrag(this.st, p, i),
       isClickable: (p) => this.st && this.st.specs[p]?.kind === 'stock',
       targets: (p, i) => { const out = []; for (let t = 0; t < this.st.p.length; t++) if (this.st.def.canDrop(this.st, p, i, t)) out.push(t); return out; },
       drop: (p, i, t) => !!this.doMove({ t: MOVE, f: p, i, to: t }),
@@ -333,7 +388,7 @@ export class GameController {
   }
 
   tap(p, i) {
-    if (this.won || this.finishing || !this.st) return;
+    if (this.won || this.finishing || !this.st || this.preview) return;
     const st = this.st, def = st.def, kind = st.specs[p].kind;
     if (kind === 'stock') return this.stock();
     // pairing games: select one card, then its partner
@@ -368,7 +423,7 @@ export class GameController {
   }
 
   tapPile(p) {
-    if (this.won || !this.st) return;
+    if (this.won || !this.st || this.preview) return;
     const kind = this.st.specs[p].kind;
     if (kind === 'stock') return this.stock();
     if (this.selected && this.st.def.canDrop(this.st, this.selected.p, this.selected.i, p)) {
@@ -528,7 +583,7 @@ export class GameController {
 
   // ------------------------------------------------------------ hints
   async hint() {
-    if (!this.st || this.won) return;
+    if (!this.st || this.won || this.preview) return;
     if (this.stockPlan) { this.showStockPlan(true); return; }
     this.cancelAuto();
     this.hints = (this.hints || 0) + 1;
@@ -810,7 +865,7 @@ export class GameController {
         case 'moves': items.push(['moves', 'Moves', v.moves]); break;
         case 'time': if (this.settings.showTimer) items.push(['time', 'Time', fmtTime(this.elapsed())]); break;
         case 'score': items.push(['score', 'Score', fmt(v.score)]); break;
-        case 'coins': items.push(['coins', `Table ×${st.o.stake || 1}`, `<span class="${v.score >= 0 ? 'pos' : 'neg'}">${v.score >= 0 ? '+' : '−'}${fmt(Math.abs(v.score))}</span>`]); break;
+        case 'coins': items.push(['coins', `Table ×${st.o.stake || 1}`, this.preview ? '—' : `<span class="${v.score >= 0 ? 'pos' : 'neg'}">${v.score >= 0 ? '+' : '−'}${fmt(Math.abs(v.score))}</span>`]); break;
         case 'stock': if (st.ix.stock.length) items.push(['stock', 'Stock', st.p[st.ix.stock[0]].length]); break;
         case 'passes': {
           const max = st.o.passes;

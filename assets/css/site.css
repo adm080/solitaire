@@ -270,6 +270,25 @@ kbd { padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255, 255, 255
   .big-btn { width: 70px; }
 }
 
+/* Vegas buy-in card */
+.buyin { position: absolute; inset: 0; z-index: 8; display: grid; place-items: center; padding: 16px; background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.55)); }
+.buyin-card { width: min(420px, 100%); padding: 22px 22px 16px; border-radius: 22px; text-align: center; background: linear-gradient(180deg, rgba(20, 44, 31, 0.97), rgba(8, 22, 15, 0.97)); border: 1px solid var(--gold); box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6), 0 0 0 4px rgba(233, 191, 74, 0.1); animation: pop-in 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+@keyframes pop-in { from { transform: scale(0.92); opacity: 0; } }
+.buyin-card h2 { margin: 4px 0 14px; font-family: var(--display); font-size: 32px; color: var(--gold-2); }
+.stake-pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 14px; }
+.stake-pill { display: flex; flex-direction: column; align-items: center; padding: 8px 4px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05); }
+.stake-pill b { font-size: 18px; } .stake-pill small { font-size: 11px; color: var(--muted); }
+.stake-pill.on { border-color: var(--gold); background: rgba(233, 191, 74, 0.18); box-shadow: 0 0 0 2px rgba(233, 191, 74, 0.25); }
+.stake-pill:disabled { opacity: 0.45; }
+.buyin-facts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 16px; }
+.buyin-facts div { padding: 8px; border-radius: 12px; background: rgba(0, 0, 0, 0.25); border: 1px solid var(--line-soft); }
+.buyin-facts small { display: block; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.buyin-facts b { display: inline-flex; align-items: center; gap: 5px; font-size: 18px; font-variant-numeric: tabular-nums; }
+.buyin-facts .pos { color: var(--green); }
+.buyin-card .deal-btn { width: 100%; }
+.buyin-card .deal-btn svg { width: 20px; height: 20px; }
+.buyin-card p { margin: 10px 0 0; }
+
 /* ------------------------------------------------------------------ toasts, modals, menus */
 .toasts { position: fixed; z-index: 80; top: calc(var(--header-h) + 76px); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; width: min(560px, 94vw); }
 .toast {

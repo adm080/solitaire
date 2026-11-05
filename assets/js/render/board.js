@@ -765,9 +765,33 @@ export class Board {
   }
   setHover(id) {
     if (id === this.hoverId) return;
-    if (this.hoverId >= 0 && this.cards[this.hoverId]) this.cards[this.hoverId].hoverT = 0;
+    for (const h of this.hoverIds || []) if (this.cards[h]) this.cards[h].hoverT = 0;
     this.hoverId = id;
-    if (id >= 0 && this.cards[id]) this.cards[id].hoverT = 1;
+    this.hoverIds = [];
+    if (id >= 0 && this.cards[id] && this.where?.[id]) {
+      // lift the whole run from the hovered card upwards so nothing pokes through it
+      const [pile, index] = this.where[id];
+      this.hoverIds = this.st.p[pile].slice(index);
+      for (const h of this.hoverIds) this.cards[h].hoverT = 1;
+    }
+    this.dirty = true;
+  }
+
+  /** Square the whole deck up on the stock (Vegas table before the buy-in). */
+  stackAll(st) {
+    const sx = st.ix.stock.length ? st.ix.stock[0] : 0;
+    const spec = this.lay.piles[sx];
+    const X0 = spec.x - this.cx, Z0 = spec.y - this.cz;
+    this.where = [];
+    this.cards.forEach((cv, k) => {
+      cv.tween = null; cv.drag = null; cv.phys = null;
+      cv.pos.set(X0 + (hash01(k) - 0.5) * 0.012, 0.003 + CT / 2 + k * STEP, Z0 + (hash01(k + 7) - 0.5) * 0.012);
+      restQuat(false, (hash01(k) - 0.5) * 0.035, cv.quat);
+      cv.rest = { pos: cv.pos.clone(), quat: cv.quat.clone(), up: false, pile: sx, index: k, shadow: k === 0 };
+      cv.hidden = false;
+      this.setLayer(cv, 0);
+    });
+    this.posesReady = false;
     this.dirty = true;
   }
   beginDrag(e) {
