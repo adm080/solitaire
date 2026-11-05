@@ -133,7 +133,11 @@ export class Board {
     container.appendChild(this.overlay);
 
     this.lowfx = this.opts.lowfx || detectSoftwareGL();
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.lowfx, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.lowfx, powerPreference: 'high-performance', preserveDrawingBuffer: this.lowfx });
+    // Software renderers: redraw only a scissored rectangle around what changed (like the reference).
+    this.partial = this.lowfx;
+    this.needFull = true;
+    this.pendingRects = [];
     // dynamic resolution: start at a sensible pixel ratio and adapt to the measured frame time
     this.prMax = this.lowfx ? 1 : Math.min(window.devicePixelRatio || 1, 2);
     this.prMin = 0.5;
@@ -255,6 +259,7 @@ export class Board {
     return g;
   }
   setTheme({ felt, back, bigIndex, tilt } = {}) {
+    this.needFull = true;
     if (back && back !== this.opts.back) {
       this.opts.back = back;
       this.drawAtlasSlot(BACK_SLOT);
@@ -274,6 +279,7 @@ export class Board {
   // ------------------------------------------------------------ game setup
   /** Prepare meshes for a (new) game state. */
   setGame(st, { watermark = '' } = {}) {
+    this.needFull = true;
     this.st = st;
     this.watermark = watermark;
     this.tableKey = null;
@@ -381,6 +387,7 @@ export class Board {
   }
 
   buildSlots() {
+    this.needFull = true;
     for (const s of this.slots) if (s) this.scene.remove(s);
     this.slots = this.lay.piles.map((p, i) => {
       if (p.hidden || p.label === undefined || p.label === null) return null;
@@ -473,6 +480,7 @@ export class Board {
       cv.rest = pose;
       cv.hidden = pose.hidden;
       if (opts.instant) {
+        this.needFull = true;
         cv.tween = null;
         cv.pos.copy(pose.pos); cv.quat.copy(pose.quat);
         this.setLayer(cv, 0);
@@ -552,6 +560,7 @@ export class Board {
     const r = this.el.getBoundingClientRect();
     this.width = Math.max(10, r.width); this.height = Math.max(10, r.height);
     this.renderer.setSize(this.width, this.height, false);
+    this.needFull = true;
     this.camera.aspect = this.width / this.height;
     if (this.st) {
       clearTimeout(this.relayoutT);
@@ -560,6 +569,28 @@ export class Board {
     }
     this.fitCamera();
     this.dirty = true;
+  }
+
+  /** Screen rectangle (CSS px) covering a box of half-size rx, rz around (x, z) between heights y0 and y1. */
+  screenBox(x, z, rx, rz, y0, y1, out) {
+    for (const yy of [y0, y1]) for (const dx of [-rx, rx]) for (const dz of [-rz, rz]) {
+      _v2.set(x + dx, yy, z + dz).project(this.camera);
+      const sx = (_v2.x * 0.5 + 0.5) * this.width, sy = (-_v2.y * 0.5 + 0.5) * this.height;
+      if (sx < out.x0) out.x0 = sx; if (sx > out.x1) out.x1 = sx;
+      if (sy < out.y0) out.y0 = sy; if (sy > out.y1) out.y1 = sy;
+    }
+    return out;
+  }
+  cardRect(cv) {
+    const r = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    this.screenBox(cv.pos.x, cv.pos.z, 0.95, 0.95, cv.pos.y - 0.1, cv.pos.y + 0.2, r);
+    const sh = cv.shadow;
+    if (sh.visible) this.screenBox(sh.position.x, sh.position.z, 0.85 * sh.scale.x + 0.05, 1.05 * sh.scale.z + 0.05, sh.position.y - 0.01, sh.position.y + 0.01, r);
+    return r;
+  }
+  meshRect(m, rx = 0.78, rz = 0.98) {
+    const r = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    return this.screenBox(m.position.x, m.position.z, rx, rz, m.position.y - 0.05, m.position.y + 0.05, r);
   }
 
   /** Switch camera preset (Play / Top / Low / Corner) with a smooth move. */
@@ -592,6 +623,7 @@ export class Board {
     pf.lastAdj = now;
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(this.width, this.height, false);
+    this.needFull = true;
   }
 
   setInsets(ins) {
@@ -601,6 +633,7 @@ export class Board {
   }
 
   fitCamera() {
+    this.needFull = true;
     if (!this.lay) return;
     const cam = this.camera;
     const W = this.width, H = this.height, ins = this.insets;
@@ -708,6 +741,7 @@ export class Board {
     return m;
   }
   clearHint() {
+    this.needFull = true;
     if (this.hint) {
       for (const g of this.hint.glows) { g.parent?.remove(g); g.material.dispose(); }
       if (this.hint.line) { this.hint.line.parent?.remove(this.hint.line); this.hint.line.geometry.dispose(); }
@@ -765,6 +799,7 @@ export class Board {
     this.dirty = true;
   }
   setSelected(ids) {
+    this.needFull = true;
     for (const id of this.selected) if (this.cards[id]) this.cards[id].liftT = 0;
     this.selected = new Set(ids);
     if (this.selGlows) for (const g of this.selGlows) { g.parent?.remove(g); g.material.dispose(); }
@@ -938,6 +973,7 @@ export class Board {
         : { k: 27, lead: prev, dx: cv.rest && prev.rest ? cv.rest.pos.x - prev.rest.pos.x : 0, dz: cv.rest && prev.rest ? cv.rest.pos.z - prev.rest.pos.z : 0 };
       this.setLayer(cv, 1);
     });
+    this.needFull = true;
     // every legal destination glows green while dragging (as in the reference)
     this.dragGlows = targets.map((t) => { const g = this.glowMesh(0x8cffb4); g.userData.pile = t; this.top.add(g); return g; });
     this.hooks.dragStart?.(pile, index);
@@ -955,6 +991,7 @@ export class Board {
       for (const id of dr.ids) this.cards[id].drag = null;
       for (const g of this.dragGlows || []) { g.parent?.remove(g); g.material.dispose(); }
       this.dragGlows = null;
+      this.needFull = true;
       const target = cancel ? -1 : dr.best;
       this.justDropped = new Set(dr.ids);
       const ok = target >= 0 && this.hooks.drop?.(dr.pile, dr.index, target);
@@ -1001,6 +1038,7 @@ export class Board {
 
   // ------------------------------------------------------------ celebration
   celebrate({ coins = false } = {}) {
+    this.needFull = true;
     if (!this.st) return;
     this.celebrating = true;
     const ids = [];
@@ -1024,6 +1062,7 @@ export class Board {
     this.dirty = true;
   }
   clearCelebration() {
+    this.needFull = true;
     this.celebrating = false;
     for (const s of this.stamps) { s.parent?.remove(s); }
     this.stamps = [];
@@ -1054,6 +1093,7 @@ export class Board {
     this.last = now;
     this.time += dt;
     let active = this.dirty;
+    const rects = this.partial ? this.pendingRects.splice(0) : [];
     this.dirty = false;
     const m4 = new THREE.Matrix4();
 
@@ -1098,6 +1138,7 @@ export class Board {
         if (pile.length) { const p = this.poses[pile[pile.length - 1]].pos; g.position.set(p.x, p.y + CT / 2 + 0.006, p.z); }
         else { const sp = this.lay.piles[t]; g.position.set(sp.x - this.cx, 0.006 + (sp.z || 0), sp.y - this.cz); }
         g.material.opacity = (t === best ? 1 : 0.5) * (0.6 + 0.4 * Math.sin(this.time * 6));
+        if (this.partial) rects.push(this.meshRect(g));
       }
     }
 
@@ -1171,6 +1212,7 @@ export class Board {
         }
       }
       if (cv.drag) moving = true;
+      if (moving && cv.lastRect && this.partial) rects.push(cv.lastRect);
       if (moving || active) {
         active = active || moving;
         cv.mesh.position.copy(cv.pos);
@@ -1193,6 +1235,7 @@ export class Board {
         }
         _e.setFromQuaternion(cv.quat, 'YXZ');
         sh.rotation.set(0, _e.y, 0);
+        if (this.partial) { cv.lastRect = this.cardRect(cv); if (moving) rects.push(cv.lastRect); }
       }
     }
 
@@ -1208,7 +1251,7 @@ export class Board {
         _e.setFromQuaternion(cv.quat, 'YXZ');
         f.g.rotation.set(0, _e.y, 0);
       }
-      for (const g of h.glows) g.material.opacity = pulse;
+      for (const g of h.glows) { g.material.opacity = pulse; if (this.partial) rects.push(this.meshRect(g)); }
       if (h.line) h.line.material.dashOffset = (h.line.material.dashOffset || 0) - dt * 0.6;
       if (h.line) h.line.material.opacity = 0.6 + 0.4 * pulse;
       if (h.t > h.duration) this.clearHint();
@@ -1219,6 +1262,7 @@ export class Board {
         const cv = this.cards[g.userData.follow];
         g.position.set(cv.pos.x, cv.pos.y - CT, cv.pos.z);
         g.material.opacity = 0.7 + 0.3 * Math.sin(this.time * 5);
+        if (this.partial) rects.push(this.meshRect(g));
       }
     }
     if (this.sparkles?.length) {
@@ -1232,10 +1276,16 @@ export class Board {
         }
         a.needsUpdate = true;
         s.pts.material.opacity = Math.max(0, 1 - s.t / 0.7);
-        if (s.t > 0.7) { s.pts.parent?.remove(s.pts); s.pts.geometry.dispose(); s.pts.material.dispose(); return false; }
+        if (this.partial) {
+          s.rect ||= this.screenBox(a.array[0], a.array[2], 2.2, 2.2, 0, 3, { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+          rects.push(s.rect);
+        }
+        if (s.t > 0.7) {
+          if (s.rect) this.pendingRects.push(s.rect); s.pts.parent?.remove(s.pts); s.pts.geometry.dispose(); s.pts.material.dispose(); return false; }
         return true;
       });
     }
+    if (this.confetti || this.celebrating) this.needFull = true;
     if (this.confetti) {
       active = true;
       const cf = this.confetti;
@@ -1255,10 +1305,35 @@ export class Board {
       this.adaptResolution(now);
       this.updateBadges();
       const r = this.renderer;
-      r.clear();
-      r.render(this.scene, this.camera);
-      r.clearDepth();
-      r.render(this.top, this.camera);
+      let box = null;
+      if (this.partial && !this.needFull) {
+        for (const q of rects) {
+          if (!box) box = { x0: q.x0, y0: q.y0, x1: q.x1, y1: q.y1 };
+          else { box.x0 = Math.min(box.x0, q.x0); box.y0 = Math.min(box.y0, q.y0); box.x1 = Math.max(box.x1, q.x1); box.y1 = Math.max(box.y1, q.y1); }
+        }
+        if (box) {
+          box.x0 = Math.max(0, Math.floor(box.x0) - 3); box.y0 = Math.max(0, Math.floor(box.y0) - 3);
+          box.x1 = Math.min(this.width, Math.ceil(box.x1) + 3); box.y1 = Math.min(this.height, Math.ceil(box.y1) + 3);
+          if (box.x1 <= box.x0 || box.y1 <= box.y0) box = 'none';
+          else if ((box.x1 - box.x0) * (box.y1 - box.y0) > this.width * this.height * 0.6) box = null;
+        } else box = 'none';
+      }
+      if (box === 'none') { /* nothing on the table changed */ }
+      else if (box) {
+        r.setScissorTest(true);
+        r.setScissor(box.x0, this.height - box.y1, box.x1 - box.x0, box.y1 - box.y0);
+        r.clear();
+        r.render(this.scene, this.camera);
+        r.clearDepth();
+        r.render(this.top, this.camera);
+        r.setScissorTest(false);
+      } else {
+        r.clear();
+        r.render(this.scene, this.camera);
+        r.clearDepth();
+        r.render(this.top, this.camera);
+        this.needFull = false;
+      }
     }
     void m4;
   }
