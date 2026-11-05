@@ -1,0 +1,1100 @@
+// The 3D card table: renderer, cards, layout → poses, animation, drag & drop, picking, hints, celebration.
+import * as THREE from 'three';
+import { renderCardCanvas, BACK_THEMES } from './cardart.js';
+import { makeFeltTexture, makeRim, slotTexture, glowTexture, shadowTexture, GLOW_PAD, SHADOW_PAD } from './table.js';
+import { faceKey } from '../engine/cards.js';
+
+export const CW = 1, CH = 1.4;
+const CT = 0.012, CR = 0.068, STEP = 0.0068;
+const DRAG_H = 0.55;
+const TAU = Math.PI * 2;
+
+const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+// ---------------------------------------------------------------- geometry
+function cardGeometry() {
+  const W = CW, H = CH, T = CT, R = CR, SEG = 7;
+  const ring = [];
+  const corners = [[W / 2 - R, -H / 2 + R, -Math.PI / 2], [W / 2 - R, H / 2 - R, 0], [-W / 2 + R, H / 2 - R, Math.PI / 2], [-W / 2 + R, -H / 2 + R, Math.PI]];
+  for (const [cx, cz, a0] of corners) for (let k = 0; k <= SEG; k++) {
+    const a = a0 + (k / SEG) * (Math.PI / 2);
+    ring.push([cx + R * Math.cos(a), cz + R * Math.sin(a), Math.cos(a), Math.sin(a)]);
+  }
+  const pos = [], nor = [], uv = [], idx = [[], [], []];
+  const v = (x, y, z, nx, ny, nz, u, w) => { pos.push(x, y, z); nor.push(nx, ny, nz); uv.push(u, w); return pos.length / 3 - 1; };
+  const tri = (g, a, b, c, n) => {
+    const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+    const ux = pos[b * 3] - ax, uy = pos[b * 3 + 1] - ay, uz = pos[b * 3 + 2] - az;
+    const wx = pos[c * 3] - ax, wy = pos[c * 3 + 1] - ay, wz = pos[c * 3 + 2] - az;
+    const cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx;
+    if (cx * n[0] + cy * n[1] + cz * n[2] >= 0) idx[g].push(a, b, c); else idx[g].push(a, c, b);
+  };
+  const N = ring.length;
+  const fc = v(0, T / 2, 0, 0, 1, 0, 0.5, 0.5);
+  const fr = ring.map(([x, z]) => v(x, T / 2, z, 0, 1, 0, x / W + 0.5, 0.5 - z / H));
+  for (let i = 0; i < N; i++) tri(0, fc, fr[i], fr[(i + 1) % N], [0, 1, 0]);
+  const bc = v(0, -T / 2, 0, 0, -1, 0, 0.5, 0.5);
+  const br = ring.map(([x, z]) => v(x, -T / 2, z, 0, -1, 0, 0.5 - x / W, 0.5 - z / H));
+  for (let i = 0; i < N; i++) tri(1, bc, br[i], br[(i + 1) % N], [0, -1, 0]);
+  const top = ring.map(([x, z, nx, nz]) => v(x, T / 2, z, nx, 0, nz, 0, 0));
+  const bot = ring.map(([x, z, nx, nz]) => v(x, -T / 2, z, nx, 0, nz, 0, 1));
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N, n = [ring[i][2] + ring[j][2], 0, ring[i][3] + ring[j][3]];
+    tri(2, top[i], bot[i], top[j], n); tri(2, top[j], bot[i], bot[j], n);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  const all = [...idx[0], ...idx[1], ...idx[2]];
+  g.setIndex(all);
+  g.addGroup(0, idx[0].length, 0);
+  g.addGroup(idx[0].length, idx[1].length, 1);
+  g.addGroup(idx[0].length + idx[1].length, idx[2].length, 2);
+  g.computeBoundingSphere();
+  return g;
+}
+
+const _e = new THREE.Euler(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
+const FLIP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+function restQuat(up, yaw, out) {
+  out.setFromAxisAngle(_v.set(0, 1, 0), yaw);
+  if (!up) out.multiply(FLIP);
+  return out;
+}
+function hash01(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+
+// ---------------------------------------------------------------- card view
+class CardView {
+  constructor(id, mesh, shadow) {
+    this.id = id;
+    this.mesh = mesh;
+    this.shadow = shadow;
+    this.pos = new THREE.Vector3(0, -5, 0);
+    this.quat = new THREE.Quaternion();
+    this.rest = null;     // { pos, quat, up, pile, index }
+    this.tween = null;
+    this.drag = null;
+    this.phys = null;
+    this.hover = 0; this.hoverT = 0;
+    this.lift = 0; this.liftT = 0;
+    this.shake = 0;
+    this.tiltX = 0; this.tiltZ = 0;
+    this.layer = 0;       // 0 = main scene, 1 = overlay
+    this.hidden = false;
+  }
+}
+
+// ---------------------------------------------------------------- board
+export class Board {
+  constructor(container, hooks = {}, opts = {}) {
+    this.el = container;
+    this.hooks = hooks;
+    this.opts = { tilt: true, lowfx: false, bigIndex: false, back: 'royal', felt: 'green', ...opts };
+    this.insets = { top: 0, bottom: 0, left: 0, right: 0 };
+    this.cards = [];
+    this.slots = [];
+    this.glows = [];
+    this.stamps = [];
+    this.confetti = null;
+    this.badges = new Map();
+    this.faceTex = new Map();
+    this.faceMat = new Map();
+    this.dirty = true;
+    this.time = 0;
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'board-canvas';
+    canvas.setAttribute('aria-label', 'Card table');
+    canvas.tabIndex = 0;
+    container.appendChild(canvas);
+    this.canvas = canvas;
+    this.overlay = document.createElement('div');
+    this.overlay.className = 'board-overlay';
+    container.appendChild(this.overlay);
+
+    this.lowfx = this.opts.lowfx || detectSoftwareGL();
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.lowfx, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.lowfx ? 1 : 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NeutralToneMapping ?? THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.autoClear = false;
+    renderer.setClearColor(0x050b08, 1);
+    this.renderer = renderer;
+    this.maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+
+    this.scene = new THREE.Scene();
+    this.top = new THREE.Scene();
+    for (const s of [this.scene, this.top]) {
+      s.add(new THREE.HemisphereLight(0xfff6e8, 0x1d2a22, 1.35));
+      const key = new THREE.DirectionalLight(0xffffff, 1.55);
+      key.position.set(-3.5, 10, 5.5);
+      s.add(key);
+      const fill = new THREE.DirectionalLight(0xffe9c9, 0.35);
+      fill.position.set(5, 4, -3);
+      s.add(fill);
+    }
+    this.camera = new THREE.PerspectiveCamera(30, 1, 0.1, 400);
+
+    // shared resources
+    this.geo = cardGeometry();
+    this.edgeMat = new THREE.MeshStandardMaterial({ color: 0xf1ece0, roughness: 0.7 });
+    this.backMat = new THREE.MeshStandardMaterial({ roughness: 0.55, map: this.backTexture(this.opts.back) });
+    this.shadowGeo = new THREE.PlaneGeometry(CW + SHADOW_PAD * 2, CH + SHADOW_PAD * 2).rotateX(-Math.PI / 2);
+    this.shadowMat = new THREE.MeshBasicMaterial({ map: shadowTexture(), color: 0x000000, transparent: true, opacity: 0.5, depthWrite: false });
+    this.shadowMatTop = new THREE.MeshBasicMaterial({ map: shadowTexture(), color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false, depthTest: false });
+    this.glowGeo = new THREE.PlaneGeometry(CW + GLOW_PAD * 2, CH + GLOW_PAD * 2).rotateX(-Math.PI / 2);
+    this.slotGeo = new THREE.PlaneGeometry(CW + 0.04, CH + 0.04).rotateX(-Math.PI / 2);
+
+    this.feltMesh = null; this.rimMesh = null;
+    this.floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x07100c }));
+    this.floor.position.y = -0.4;
+    this.scene.add(this.floor);
+
+    this.raycaster = new THREE.Raycaster();
+    this.pointer = new THREE.Vector2();
+    this.press = null;
+    this.dragging = null;
+    this.hoverId = -1;
+    this.hint = null;
+    this.selected = new Set();
+    this.dropGlowPile = -1;
+
+    this.bindInput();
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(container);
+    this.resize();
+    this.last = performance.now();
+    const loop = (t) => { this.raf = requestAnimationFrame(loop); this.frame(t); };
+    this.raf = requestAnimationFrame(loop);
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf);
+    this.ro.disconnect();
+    this.renderer.dispose();
+  }
+
+  // ------------------------------------------------------------ textures & theme
+  backTexture(theme) {
+    const w = this.lowfx ? 256 : 384;
+    const t = new THREE.CanvasTexture(renderCardCanvas('back', BACK_THEMES[theme] ? theme : 'royal', 0, w));
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = this.maxAniso;
+    return t;
+  }
+  faceMaterial(card) {
+    const key = faceKey(card);
+    let m = this.faceMat.get(key);
+    if (m) return m;
+    const w = this.lowfx ? 280 : (window.innerWidth > 1500 ? 448 : 384);
+    const tex = new THREE.CanvasTexture(renderCardCanvas('face', card.rank, card.suit, w, { bigIndex: this.opts.bigIndex }));
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.maxAniso;
+    m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 });
+    this.faceMat.set(key, m);
+    return m;
+  }
+  setTheme({ felt, back, bigIndex, tilt } = {}) {
+    if (back && back !== this.opts.back) {
+      this.opts.back = back;
+      const old = this.backMat.map;
+      this.backMat.map = this.backTexture(back);
+      this.backMat.needsUpdate = true;
+      old?.dispose();
+    }
+    if (bigIndex !== undefined && bigIndex !== this.opts.bigIndex) {
+      this.opts.bigIndex = bigIndex;
+      for (const m of this.faceMat.values()) { m.map.dispose(); m.dispose(); }
+      this.faceMat.clear();
+      if (this.st) this.cards.forEach((cv) => { cv.mesh.material[0] = this.faceMaterial(this.st.cards[cv.id]); });
+    }
+    if (tilt !== undefined) this.opts.tilt = tilt;
+    if (felt && felt !== this.opts.felt) { this.opts.felt = felt; this.tableKey = null; }
+    this.layoutBoard(true);
+    this.dirty = true;
+  }
+
+  // ------------------------------------------------------------ game setup
+  /** Prepare meshes for a (new) game state. */
+  setGame(st, { watermark = '' } = {}) {
+    this.st = st;
+    this.watermark = watermark;
+    this.tableKey = null;
+    this.clearHint();
+    this.clearCelebration();
+    this.selected.clear();
+    for (const cv of this.cards) { cv.mesh.parent?.remove(cv.mesh); cv.shadow.parent?.remove(cv.shadow); }
+    this.cards = st.cards.map((card, id) => {
+      const mesh = new THREE.Mesh(this.geo, [this.faceMaterial(card), this.backMat, this.edgeMat]);
+      mesh.userData.card = id;
+      const shadow = new THREE.Mesh(this.shadowGeo, this.shadowMat);
+      shadow.renderOrder = -1;
+      this.scene.add(mesh); this.scene.add(shadow);
+      return new CardView(id, mesh, shadow);
+    });
+    this.layoutBoard(false);
+  }
+
+  /** Recompute layout (depends on viewport aspect), table, slots and camera. */
+  layoutBoard(animate = true) {
+    if (!this.st) return;
+    const aspect = this.availAspect();
+    this.lay = this.st.def.layout(this.st.o, aspect);
+    const b = this.lay.bounds;
+    this.cx = (b.x0 + b.x1) / 2; this.cz = (b.y0 + b.y1) / 2;
+    this.bw = b.x1 - b.x0; this.bh = b.y1 - b.y0;
+    this.fitCamera();
+    this.buildTable();
+    this.buildSlots();
+    if (this.posesReady) this.sync(this.st, { fast: true, instant: !animate });
+    this.dirty = true;
+  }
+
+  availAspect() {
+    const w = Math.max(50, this.width - this.insets.left - this.insets.right);
+    const h = Math.max(50, this.height - this.insets.top - this.insets.bottom);
+    // perspective tilt foreshortens depth: allow a slightly taller board
+    return (w / h) * (this.opts.tilt ? 0.93 : 1);
+  }
+
+  /** Extents of the table plane (y = 0) visible through the camera. */
+  visibleRect() {
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const [nx, ny] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      this.raycaster.setFromCamera(_v2.set(nx, ny, 0), this.camera);
+      const hit = this.raycaster.ray.intersectPlane(plane, _v);
+      if (!hit) return null;
+      x0 = Math.min(x0, hit.x); x1 = Math.max(x1, hit.x); z0 = Math.min(z0, hit.z); z1 = Math.max(z1, hit.z);
+    }
+    return { x0, x1, z0, z1 };
+  }
+
+  buildTable() {
+    if (!this.lay) return;
+    const mx = 0.75, mz = 0.6;
+    let x0 = -this.bw / 2 - mx, x1 = this.bw / 2 + mx, z0 = -this.bh / 2 - mz, z1 = this.bh / 2 + mz;
+    // stretch the felt to (almost) fill the screen so tall phones never show a dark void;
+    // a sliver of the wooden rail stays visible at the edges
+    const vis = this.camera && this.width ? this.visibleRect() : null;
+    if (vis) {
+      const shrinkX = (vis.x1 - vis.x0) * 0.035, shrinkZ = (vis.z1 - vis.z0) * 0.035;
+      x0 = Math.max(Math.min(x0, vis.x0 + shrinkX), -this.bw * 2); x1 = Math.min(Math.max(x1, vis.x1 - shrinkX), this.bw * 2);
+      z0 = Math.max(Math.min(z0, vis.z0 + shrinkZ), -this.bh * 2); z1 = Math.min(Math.max(z1, vis.z1 - shrinkZ), this.bh * 2);
+    }
+    const fw = x1 - x0, fh = z1 - z0, fcx = (x0 + x1) / 2, fcz = (z0 + z1) / 2;
+    const key = [this.opts.felt, this.watermark, fw.toFixed(2), fh.toFixed(2), fcx.toFixed(2), fcz.toFixed(2), this.bw, this.bh].join('|');
+    if (key === this.tableKey) return;
+    this.tableKey = key;
+    if (this.feltMesh) { this.scene.remove(this.feltMesh); this.feltMesh.geometry.dispose(); this.feltMesh.material.map.dispose(); this.feltMesh.material.dispose(); }
+    if (this.rimMesh) { this.scene.remove(this.rimMesh); this.rimMesh.geometry.dispose(); }
+    // the gold inset line frames the playing area, not the whole felt
+    const inner = { x: -this.bw / 2 - 0.42 - x0, y: -this.bh / 2 - 0.36 - z0, w: this.bw + 0.84, h: this.bh + 0.72 };
+    const tex = makeFeltTexture(this.opts.felt, fw, fh, { watermark: this.watermark, maxAniso: this.maxAniso, inner });
+    const shape = new THREE.Shape();
+    const r = 0.55, w2 = fw / 2, h2 = fh / 2;
+    shape.moveTo(-w2 + r, -h2); shape.lineTo(w2 - r, -h2); shape.quadraticCurveTo(w2, -h2, w2, -h2 + r);
+    shape.lineTo(w2, h2 - r); shape.quadraticCurveTo(w2, h2, w2 - r, h2); shape.lineTo(-w2 + r, h2);
+    shape.quadraticCurveTo(-w2, h2, -w2, h2 - r); shape.lineTo(-w2, -h2 + r); shape.quadraticCurveTo(-w2, -h2, -w2 + r, -h2);
+    const g = new THREE.ShapeGeometry(shape, 12);
+    // map uv to [0,1] and lay flat (shape y → world -z)
+    const p = g.attributes.position, uv = g.attributes.uv;
+    for (let i = 0; i < p.count; i++) { uv.setXY(i, p.getX(i) / fw + 0.5, p.getY(i) / fh + 0.5); }
+    g.rotateX(-Math.PI / 2);
+    this.feltMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 }));
+    this.feltMesh.position.set(fcx, 0, fcz);
+    this.feltMesh.userData.felt = true;
+    this.scene.add(this.feltMesh);
+    this.rimMesh = makeRim(fw, fh);
+    this.rimMesh.position.set(fcx, 0, fcz);
+    this.scene.add(this.rimMesh);
+    this.feltW = fw; this.feltH = fh;
+  }
+
+  buildSlots() {
+    for (const s of this.slots) if (s) this.scene.remove(s);
+    this.slots = this.lay.piles.map((p, i) => {
+      if (p.hidden || p.label === undefined || p.label === null) return null;
+      const mat = new THREE.MeshBasicMaterial({ map: slotTexture(p.label, p.sub), transparent: true, depthWrite: false, opacity: 0.9 });
+      const m = new THREE.Mesh(this.slotGeo, mat);
+      m.position.set(p.x - this.cx, 0.002 + (p.z || 0), p.y - this.cz);
+      m.userData.pile = i;
+      m.renderOrder = -2;
+      this.scene.add(m);
+      return m;
+    });
+  }
+
+  // ------------------------------------------------------------ poses
+  computePoses(st) {
+    const poses = new Array(st.n);
+    const lay = this.lay, b = lay.bounds;
+    for (let i = 0; i < st.p.length; i++) {
+      const spec = lay.piles[i], pile = st.p[i], n = pile.length;
+      const X0 = spec.x - this.cx, Z0 = spec.y - this.cz, base = (spec.z || 0) + 0.003 + CT / 2;
+      const fan = spec.fan || 'none';
+      let dx = 0, dz = 0;
+      const offs = new Array(n).fill(0);
+      if (fan !== 'none' && n > 1) {
+        // tall (portrait) boards have room to spread columns out, which keeps small cards readable
+        const spread = fan === 'down' && !spec.show ? clamp((this.bh / this.bw) * 0.95, 1, 1.5) : 1;
+        const fu = (spec.fu ?? 0.34) * spread, fd = (spec.fd ?? 0.16) * Math.min(spread, 1.2);
+        const startFan = spec.show ? Math.max(0, n - spec.show) : 0;
+        let total = 0;
+        for (let j = 1; j < n; j++) {
+          if (j <= startFan) { offs[j] = 0; continue; }
+          offs[j] = st.up[pile[j - 1]] ? fu : fd;
+          total += offs[j];
+        }
+        let avail = Infinity;
+        if (fan === 'down') avail = (spec.yMax ?? (b.y1 - CH / 2)) - spec.y;
+        else if (fan === 'right') avail = (spec.xMax ?? (b.x1 - CW / 2)) - spec.x;
+        else if (fan === 'left') avail = spec.x - (spec.xMin ?? (b.x0 + CW / 2));
+        else if (fan === 'up') avail = spec.y - (spec.yMin ?? (b.y0 + CH / 2));
+        if (total > avail && total > 0) { const f = Math.max(0.15, avail / total); for (let j = 0; j < n; j++) offs[j] *= f; }
+        dx = fan === 'right' ? 1 : fan === 'left' ? -1 : 0;
+        dz = fan === 'down' ? 1 : fan === 'up' ? -1 : 0;
+      }
+      const tight = (spec.fu ?? 0.34) < 0.12 && (spec.fd ?? 0.16) < 0.12;
+      const stacked = fan === 'none' || !!spec.show || tight;
+      let acc = 0;
+      for (let j = 0; j < n; j++) {
+        acc += offs[j];
+        const id = pile[j];
+        const jit = fan === 'none' || spec.show ? (hash01(id) - 0.5) : 0;
+        const pos = new THREE.Vector3(X0 + dx * acc + jit * 0.012, base + j * STEP, Z0 + dz * acc + (jit ? (hash01(id + 7) - 0.5) * 0.012 : 0));
+        const up = !!st.up[id];
+        const quat = restQuat(up, jit * 0.035, new THREE.Quaternion());
+        // in a squared-up stack only the bottom card's shadow is visible; drawing them all turns it black
+        const shadow = !stacked || j === 0 || (!!spec.show && j >= n - spec.show);
+        poses[id] = { pos, quat, up, pile: i, index: j, hidden: !!spec.hidden, shadow };
+      }
+    }
+    return poses;
+  }
+
+  /** Bring the table in line with the game state, animating what changed. */
+  sync(st, opts = {}) {
+    this.st = st;
+    const poses = this.computePoses(st);
+    this.poses = poses;
+    this.posesReady = true;
+    this.where = poses.map((p) => [p.pile, p.index]);
+    const speed = opts.fast ? 0.7 : 1;
+    for (const cv of this.cards) {
+      const pose = poses[cv.id];
+      if (!pose) continue;
+      if (cv.drag) continue;
+      if (cv.phys) { cv.phys = null; }
+      const changed = !cv.rest || cv.rest.up !== pose.up || cv.rest.pos.distanceToSquared(pose.pos) > 1e-7 || cv.rest.quat.angleTo(pose.quat) > 1e-4;
+      cv.rest = pose;
+      cv.hidden = pose.hidden;
+      if (opts.instant) {
+        cv.tween = null;
+        cv.pos.copy(pose.pos); cv.quat.copy(pose.quat);
+        this.setLayer(cv, 0);
+        continue;
+      }
+      if (!changed && !cv.tween) continue;
+      if (!changed && cv.tween) continue;
+      const delay = opts.delays ? opts.delays.get(cv.id) || 0 : 0;
+      this.startTween(cv, pose, delay, speed, opts);
+    }
+    this.dirty = true;
+  }
+
+  startTween(cv, pose, delay, speed = 1, opts = {}) {
+    const from = cv.pos.clone(), fromQ = cv.quat.clone();
+    const dist = Math.hypot(pose.pos.x - from.x, pose.pos.z - from.z);
+    const flip = Math.abs(fromQ.angleTo(pose.quat)) > 1.2;
+    let dur = clamp(0.2 + dist * 0.035, 0.2, 0.5) * speed;
+    let arc = Math.min(0.8, 0.06 + dist * 0.055);
+    if (flip) { dur = Math.max(dur, 0.36 * speed); arc = Math.max(arc, 0.56); }
+    if (opts.deal) { dur = 0.42; arc = 0.25 + dist * 0.02; }
+    // keep arcs above whatever is underneath the path
+    arc += Math.max(0, pose.pos.y - from.y) * 0.5;
+    cv.tween = { from, fromQ, t: 0, dur, delay, arc, flip };
+    this.setLayer(cv, 1);
+  }
+
+  setLayer(cv, layer) {
+    if (cv.layer === layer) return;
+    cv.layer = layer;
+    const scene = layer ? this.top : this.scene;
+    scene.add(cv.mesh);
+    scene.add(cv.shadow);
+    cv.shadow.material = layer ? this.shadowMatTop : this.shadowMat;
+    cv.shadow.renderOrder = layer ? 0 : -1;
+  }
+
+  /** Deal animation: everything starts in a pile at `fromPile` (or the stock) and flies out in deal order. */
+  dealIn(st, fromPile = -1) {
+    const poses = this.computePoses(st);
+    const src = fromPile >= 0 ? this.lay.piles[fromPile] : (st.ix.stock.length ? this.lay.piles[st.ix.stock[0]] : { x: this.cx, y: this.lay.bounds.y1 + 0.6 });
+    const X0 = src.x - this.cx, Z0 = src.y - this.cz;
+    // order: row by row across tableau-like piles; stock/waste instantly
+    const order = [];
+    const maxLen = Math.max(...st.p.map((p) => p.length));
+    for (let k = 0; k < maxLen; k++) for (let i = 0; i < st.p.length; i++) {
+      const kind = st.specs[i].kind;
+      if (kind === 'stock') continue;
+      if (st.p[i][k] !== undefined) order.push(st.p[i][k]);
+    }
+    const step = Math.min(0.032, 1.6 / Math.max(1, order.length));
+    const delays = new Map();
+    order.forEach((id, k) => delays.set(id, 0.08 + k * step));
+    // place all cards face-down at the source
+    this.cards.forEach((cv, k) => {
+      cv.tween = null; cv.drag = null; cv.phys = null;
+      cv.pos.set(X0, 0.01 + CT / 2 + (st.n - k) * STEP * 0.6, Z0);
+      restQuat(false, 0, cv.quat);
+      cv.rest = null;
+    });
+    this.sync(st, { delays, deal: true });
+    for (const cv of this.cards) if (cv.tween && poses[cv.id] && st.specs[poses[cv.id].pile].kind === 'stock') { cv.tween.dur = 0.3; cv.tween.delay = 0; }
+    return 0.08 + order.length * step + 0.45;
+  }
+
+  // ------------------------------------------------------------ camera
+  resize() {
+    const r = this.el.getBoundingClientRect();
+    this.width = Math.max(10, r.width); this.height = Math.max(10, r.height);
+    this.renderer.setSize(this.width, this.height, false);
+    this.camera.aspect = this.width / this.height;
+    if (this.st) {
+      clearTimeout(this.relayoutT);
+      // a resize can change the layout (wide vs narrow); recompute after the size settles
+      this.relayoutT = setTimeout(() => this.layoutBoard(true), 60);
+    }
+    this.fitCamera();
+    this.dirty = true;
+  }
+
+  setInsets(ins) {
+    const changed = ['top', 'bottom', 'left', 'right'].some((k) => (ins[k] ?? this.insets[k]) !== this.insets[k]);
+    Object.assign(this.insets, ins);
+    if (changed && this.st) this.layoutBoard(true);
+  }
+
+  fitCamera() {
+    if (!this.lay) return;
+    const cam = this.camera;
+    const W = this.width, H = this.height, ins = this.insets;
+    const pad = Math.min(W, H) < 500 ? 6 : 14;
+    const availW = Math.max(40, W - ins.left - ins.right - pad * 2);
+    const availH = Math.max(40, H - ins.top - ins.bottom - pad * 2);
+    const tilt = this.opts.tilt ? (W < H ? 0.18 : 0.27) : 0.0001;
+    this.tiltAngle = tilt;
+    cam.fov = 26;
+    cam.aspect = W / H;
+    cam.clearViewOffset();
+    const hx = this.bw / 2 + 0.06, hz = this.bh / 2 + 0.06;
+    const pts = [];
+    for (const x of [-hx, hx]) for (const z of [-hz, hz]) for (const y of [0, 0.25]) pts.push(new THREE.Vector3(x, y, z));
+    const place = (D) => {
+      cam.position.set(0, D * Math.cos(tilt), D * Math.sin(tilt));
+      cam.up.set(0, 1, 0);
+      cam.lookAt(0, 0, 0);
+      cam.updateProjectionMatrix();
+      cam.updateMatrixWorld(true);
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of pts) {
+        _v.copy(p).project(cam);
+        const sx = (_v.x * 0.5 + 0.5) * W, sy = (-_v.y * 0.5 + 0.5) * H;
+        x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy);
+      }
+      return { x0, x1, y0, y1 };
+    };
+    let lo = 1, hi = 300;
+    for (let it = 0; it < 40; it++) {
+      const mid = (lo + hi) / 2;
+      const bb = place(mid);
+      if (bb.x1 - bb.x0 <= availW && bb.y1 - bb.y0 <= availH) hi = mid; else lo = mid;
+    }
+    let D = hi;
+    // cap the card size on very large screens
+    const cardPx = (() => { place(D); const a = new THREE.Vector3(-0.5, 0, 0).project(cam), b = new THREE.Vector3(0.5, 0, 0).project(cam); return Math.abs(b.x - a.x) * 0.5 * W; })();
+    const cap = Math.max(110, Math.min(200, W / 5.2));
+    if (cardPx > cap) D *= cardPx / cap;
+    const bb = place(D);
+    const cxPx = (bb.x0 + bb.x1) / 2, cyPx = (bb.y0 + bb.y1) / 2;
+    const wantX = ins.left + pad + availW / 2, wantY = ins.top + pad + availH / 2;
+    cam.setViewOffset(W, H, cxPx - wantX, cyPx - wantY, W, H);
+    cam.updateProjectionMatrix();
+    this.dirty = true;
+  }
+
+  // ------------------------------------------------------------ helpers for overlays
+  worldToScreen(v) {
+    _v2.copy(v).project(this.camera);
+    return { x: (_v2.x * 0.5 + 0.5) * this.width, y: (-_v2.y * 0.5 + 0.5) * this.height };
+  }
+  pileAnchor(i, corner = 'center') {
+    const spec = this.lay.piles[i];
+    const pile = this.st.p[i];
+    let p;
+    if (pile.length && this.poses?.[pile[pile.length - 1]]) p = this.poses[pile[pile.length - 1]].pos.clone();
+    else p = new THREE.Vector3(spec.x - this.cx, (spec.z || 0), spec.y - this.cz);
+    if (corner === 'tr') { p.x += CW / 2 - 0.06; p.z -= CH / 2 - 0.06; }
+    if (corner === 'top') { p.z -= CH / 2; }
+    if (corner === 'bottom') { p.z += CH / 2; }
+    return p;
+  }
+  pileScreen(i, corner = 'center') { return this.worldToScreen(this.pileAnchor(i, corner)); }
+
+  setBadge(pile, text, cls = '') {
+    let b = this.badges.get(pile);
+    if (text === null || text === undefined || text === '') {
+      if (b) { b.el.remove(); this.badges.delete(pile); }
+      return;
+    }
+    if (!b) {
+      const el = document.createElement('div');
+      el.className = 'pile-badge';
+      this.overlay.appendChild(el);
+      b = { el, text: null, cls: null };
+      this.badges.set(pile, b);
+    }
+    if (b.text !== text) { b.el.textContent = text; b.text = text; }
+    if (b.cls !== cls) { b.el.className = 'pile-badge ' + cls; b.cls = cls; }
+    this.dirty = true;
+  }
+  clearBadges() { for (const b of this.badges.values()) b.el.remove(); this.badges.clear(); }
+
+  updateBadges() {
+    if (!this.st || !this.lay) return;
+    for (const [pile, b] of this.badges) {
+      if (pile >= this.st.p.length) continue;
+      const cornerPos = this.pileAnchor(pile, 'tr');
+      const s = this.worldToScreen(cornerPos);
+      b.el.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -50%)`;
+    }
+    if (this.bubble) {
+      const s = this.worldToScreen(this.pileAnchor(this.bubble.pile, 'top'));
+      this.bubble.el.style.transform = `translate(${s.x.toFixed(1)}px, ${(s.y - 8).toFixed(1)}px) translate(-50%, -100%)`;
+    }
+  }
+
+  // ------------------------------------------------------------ hints & highlights
+  glowMesh(color) {
+    const mat = new THREE.MeshBasicMaterial({ map: glowTexture(), color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.9 });
+    const m = new THREE.Mesh(this.glowGeo, mat);
+    m.renderOrder = 5;
+    return m;
+  }
+  clearHint() {
+    if (this.hint) {
+      for (const g of this.hint.glows) { g.parent?.remove(g); g.material.dispose(); }
+      if (this.hint.line) { this.hint.line.parent?.remove(this.hint.line); this.hint.line.geometry.dispose(); }
+      for (const id of this.hint.lift || []) { const cv = this.cards[id]; if (cv) cv.liftT = this.selected.has(id) ? 0.1 : 0; }
+    }
+    this.hint = null;
+    if (this.bubble) { this.bubble.el.remove(); this.bubble = null; }
+    this.dirty = true;
+  }
+  /** Highlight cards (ids) and a target pile, with an animated arc between them. */
+  showHint({ cards = [], target = -1, pile = -1, bubble = '', color = 0xffc93c, duration = 5 } = {}) {
+    this.clearHint();
+    const glows = [];
+    const follow = [];
+    for (const id of cards) { const g = this.glowMesh(color); this.top.add(g); glows.push(g); follow.push({ g, id }); this.cards[id].liftT = 0.08; }
+    let targetPos = null;
+    if (target >= 0) {
+      const g = this.glowMesh(0x7dffb0);
+      const p = this.st.p[target];
+      if (p.length) follow.push({ g, id: p[p.length - 1] });
+      else { const s = this.lay.piles[target]; g.position.set(s.x - this.cx, 0.004 + (s.z || 0), s.y - this.cz); }
+      this.top.add(g); glows.push(g);
+      targetPos = this.pileAnchor(target);
+    }
+    if (pile >= 0) {
+      const g = this.glowMesh(color);
+      const p = this.st.p[pile];
+      if (p.length) follow.push({ g, id: p[p.length - 1] });
+      else { const s = this.lay.piles[pile]; g.position.set(s.x - this.cx, 0.004 + (s.z || 0), s.y - this.cz); }
+      this.top.add(g); glows.push(g);
+    }
+    let line = null;
+    if (cards.length && targetPos) {
+      const a = this.cards[cards[0]].rest.pos.clone(), b = targetPos.clone();
+      a.y += 0.1; b.y += 0.1;
+      const mid = a.clone().lerp(b, 0.5); mid.y += 0.6 + a.distanceTo(b) * 0.15;
+      const curve = new THREE.QuadraticBezierCurve3(a, mid, b);
+      const geo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(40));
+      const mat = new THREE.LineDashedMaterial({ color: 0xffe08a, dashSize: 0.12, gapSize: 0.09, transparent: true, opacity: 0.95, depthTest: false });
+      line = new THREE.Line(geo, mat);
+      line.computeLineDistances();
+      line.renderOrder = 20;
+      this.top.add(line);
+    }
+    if (bubble && pile >= 0) {
+      const el = document.createElement('div');
+      el.className = 'hint-bubble';
+      el.innerHTML = bubble;
+      this.overlay.appendChild(el);
+      this.bubble = { el, pile };
+    }
+    this.hint = { glows, follow, line, t: 0, duration, lift: cards };
+    this.dirty = true;
+  }
+  setSelected(ids) {
+    for (const id of this.selected) if (this.cards[id]) this.cards[id].liftT = 0;
+    this.selected = new Set(ids);
+    if (this.selGlows) for (const g of this.selGlows) { g.parent?.remove(g); g.material.dispose(); }
+    this.selGlows = [];
+    for (const id of ids) {
+      const cv = this.cards[id];
+      if (!cv) continue;
+      cv.liftT = 0.1;
+      const g = this.glowMesh(0x8fd3ff);
+      g.userData.follow = id;
+      this.top.add(g);
+      this.selGlows.push(g);
+    }
+    this.dirty = true;
+  }
+  shake(ids) { for (const id of ids) if (this.cards[id]) this.cards[id].shake = 0.4; this.dirty = true; }
+
+  setDropGlow(pile) {
+    if (pile === this.dropGlowPile) return;
+    this.dropGlowPile = pile;
+    if (!this.dropGlow) { this.dropGlow = this.glowMesh(0x7dffb0); this.top.add(this.dropGlow); }
+    this.dropGlow.visible = pile >= 0;
+    this.dirty = true;
+  }
+
+  /** Little gold sparkle burst at a pile (foundation splash). */
+  sparkle(pile, color = 0xffd36b) {
+    if (this.lowfx) return;
+    const p = this.pileAnchor(pile);
+    const n = 26;
+    const geo = new THREE.BufferGeometry();
+    const pos = new Float32Array(n * 3), vel = [];
+    for (let i = 0; i < n; i++) {
+      pos[i * 3] = p.x; pos[i * 3 + 1] = p.y + 0.05; pos[i * 3 + 2] = p.z;
+      const a = Math.random() * TAU, s = 1.2 + Math.random() * 2.2;
+      vel.push(Math.cos(a) * s, 1.5 + Math.random() * 2.5, Math.sin(a) * s);
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({ color, size: 0.07, transparent: true, depthTest: false, blending: THREE.AdditiveBlending });
+    const pts = new THREE.Points(geo, mat);
+    pts.renderOrder = 30;
+    this.top.add(pts);
+    (this.sparkles ||= []).push({ pts, vel, t: 0 });
+    this.dirty = true;
+  }
+
+  // ------------------------------------------------------------ input
+  bindInput() {
+    const c = this.canvas;
+    c.addEventListener('pointerdown', (e) => this.onDown(e));
+    window.addEventListener('pointermove', (e) => this.onMove(e));
+    window.addEventListener('pointerup', (e) => this.onUp(e));
+    window.addEventListener('pointercancel', (e) => this.onUp(e, true));
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    c.addEventListener('pointerleave', () => { if (!this.press) this.setHover(-1); });
+  }
+  ndc(e) {
+    const r = this.canvas.getBoundingClientRect();
+    this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    return this.pointer;
+  }
+  pick(e) {
+    if (!this.st) return null;
+    this.raycaster.setFromCamera(this.ndc(e), this.camera);
+    const meshes = [];
+    for (const cv of this.cards) if (!cv.hidden && !cv.phys) meshes.push(cv.mesh);
+    const hits = this.raycaster.intersectObjects(meshes, false);
+    let best = null;
+    for (const h of hits) {
+      const id = h.object.userData.card;
+      const w = this.where[id];
+      if (!w) continue;
+      // prefer the card that is visually on top (highest y at the hit point ≈ first hit)
+      best = { card: id, pile: w[0], index: w[1] };
+      break;
+    }
+    if (best) return best;
+    const sh = this.raycaster.intersectObjects(this.slots.filter(Boolean), false);
+    if (sh.length) return { pile: sh[0].object.userData.pile, index: -1 };
+    // generous fallback: nearest pile slot within half a card
+    const hit = this.planePoint(0);
+    if (hit) {
+      let bestD = 0.75, bp = -1;
+      this.lay.piles.forEach((p, i) => {
+        if (p.hidden) return;
+        const d = Math.hypot(hit.x - (p.x - this.cx), hit.z - (p.y - this.cz));
+        if (d < bestD && !this.st.p[i].length) { bestD = d; bp = i; }
+      });
+      if (bp >= 0) return { pile: bp, index: -1 };
+    }
+    return null;
+  }
+  planePoint(y) {
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -y);
+    const out = new THREE.Vector3();
+    return this.raycaster.ray.intersectPlane(plane, out);
+  }
+  onDown(e) {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (this.celebrating) { this.hooks.celebrationTap?.(); return; }
+    const hit = this.pick(e);
+    this.canvas.setPointerCapture?.(e.pointerId);
+    this.press = { x: e.clientX, y: e.clientY, t: performance.now(), hit, id: e.pointerId, touch: e.pointerType !== 'mouse' };
+    if (hit && hit.index >= 0 && this.hooks.canDrag?.(hit.pile, hit.index)) this.press.drag = true;
+    this.hooks.pointerDown?.();
+  }
+  onMove(e) {
+    if (this.press && this.press.id === e.pointerId) {
+      const d = Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y);
+      if (!this.dragging && this.press.drag && d > (this.press.touch ? 7 : 4)) this.beginDrag(e);
+      if (this.dragging) this.ndc(e);
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.target === this.canvas) {
+      const hit = this.pick(e);
+      const can = hit && hit.index >= 0 && this.hooks.canDrag?.(hit.pile, hit.index);
+      const clickable = hit && (can || this.hooks.isClickable?.(hit.pile, hit.index));
+      this.canvas.style.cursor = can ? 'grab' : clickable ? 'pointer' : 'default';
+      this.setHover(can ? hit.card : -1);
+    }
+  }
+  setHover(id) {
+    if (id === this.hoverId) return;
+    if (this.hoverId >= 0 && this.cards[this.hoverId]) this.cards[this.hoverId].hoverT = 0;
+    this.hoverId = id;
+    if (id >= 0 && this.cards[id]) this.cards[id].hoverT = 1;
+    this.dirty = true;
+  }
+  beginDrag(e) {
+    const { pile, index } = this.press.hit;
+    const ids = this.st.p[pile].slice(index);
+    this.clearHint();
+    this.setHover(-1);
+    this.canvas.style.cursor = 'grabbing';
+    this.ndc(e);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const first = this.cards[ids[0]];
+    const grab = this.planePoint(first.pos.y) || first.pos.clone();
+    const targets = this.hooks.targets?.(pile, index) || [];
+    this.dragging = { pile, index, ids, targets, grab: new THREE.Vector3(first.pos.x - grab.x, 0, first.pos.z - grab.z), best: -1 };
+    ids.forEach((id, j) => {
+      const cv = this.cards[id];
+      const rel = cv.rest ? cv.rest.pos.clone().sub(first.rest.pos) : new THREE.Vector3();
+      cv.tween = null;
+      cv.drag = { rel, lag: j, vx: 0, vz: 0 };
+      this.setLayer(cv, 1);
+    });
+    this.hooks.dragStart?.(pile, index);
+    this.dirty = true;
+  }
+  onUp(e, cancel = false) {
+    if (!this.press || this.press.id !== e.pointerId) return;
+    const press = this.press;
+    this.press = null;
+    if (this.dragging) {
+      const dr = this.dragging;
+      this.dragging = null;
+      this.setDropGlow(-1);
+      this.canvas.style.cursor = 'default';
+      for (const id of dr.ids) this.cards[id].drag = null;
+      const target = cancel ? -1 : dr.best;
+      const ok = target >= 0 && this.hooks.drop?.(dr.pile, dr.index, target);
+      if (!ok) { this.sync(this.st); if (target < 0 && !cancel) this.hooks.dropMiss?.(dr.pile, dr.index); }
+      return;
+    }
+    if (cancel) return;
+    const dt = performance.now() - press.t;
+    const moved = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+    if (moved > 12 || dt > 900) return;
+    const hit = press.hit;
+    if (!hit) { this.hooks.tapEmpty?.(); return; }
+    if (hit.index >= 0) this.hooks.tap?.(hit.pile, hit.index);
+    else this.hooks.tapPile?.(hit.pile);
+  }
+
+  /** Choose the drop pile under the dragged cards. */
+  resolveDrop() {
+    const dr = this.dragging;
+    if (!dr) return -1;
+    const first = this.cards[dr.ids[0]];
+    const ax0 = first.pos.x - CW / 2, ax1 = first.pos.x + CW / 2, az0 = first.pos.z - CH / 2, az1 = first.pos.z + CH / 2;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const pp = this.planePoint(0.05);
+    let best = -1, bestA = 0;
+    for (const t of dr.targets) {
+      const pile = this.st.p[t];
+      let tx, tz;
+      if (pile.length) { const p = this.poses[pile[pile.length - 1]].pos; tx = p.x; tz = p.z; }
+      else { const s = this.lay.piles[t]; tx = s.x - this.cx; tz = s.y - this.cz; }
+      const bx0 = tx - CW / 2 - 0.08, bx1 = tx + CW / 2 + 0.08, bz0 = tz - CH / 2 - 0.08, bz1 = tz + CH / 2 + 0.25;
+      let a = Math.max(0, Math.min(ax1, bx1) - Math.max(ax0, bx0)) * Math.max(0, Math.min(az1, bz1) - Math.max(az0, bz0));
+      if (pp && pp.x > bx0 && pp.x < bx1 && pp.z > bz0 && pp.z < bz1) a += 1.5;
+      if (a > bestA) { bestA = a; best = t; }
+    }
+    return bestA > 0.05 ? best : -1;
+  }
+
+  // ------------------------------------------------------------ celebration
+  celebrate({ coins = false } = {}) {
+    if (!this.st) return;
+    this.celebrating = true;
+    const ids = [];
+    // pull cards from foundations top-down, round-robin
+    const piles = this.st.ix.found.length ? this.st.ix.found.map((f) => this.st.p[f].slice()) : [this.st.p.flat()];
+    let more = true;
+    while (more) { more = false; for (const p of piles) if (p.length) { ids.push(p.pop()); more = true; } }
+    const all = new Set(ids);
+    for (const cv of this.cards) if (!all.has(cv.id) && !cv.hidden) ids.push(cv.id);
+    ids.forEach((id, k) => {
+      const cv = this.cards[id];
+      cv.tween = null; cv.drag = null;
+      const side = hash01(id * 3) > 0.5 ? 1 : -1;
+      cv.phys = {
+        delay: k * 0.07, vx: side * (1.6 + hash01(id) * 2.6), vy: 2.5 + hash01(id + 1) * 3, vz: 0.6 + hash01(id + 2) * 2.4,
+        wx: (hash01(id + 3) - 0.5) * 8, wz: (hash01(id + 4) - 0.5) * 8, stampT: 0, active: true, t: 0,
+      };
+      this.setLayer(cv, 1);
+    });
+    this.startConfetti(coins);
+    this.dirty = true;
+  }
+  clearCelebration() {
+    this.celebrating = false;
+    for (const s of this.stamps) { s.parent?.remove(s); }
+    this.stamps = [];
+    if (this.confetti) { this.confetti.mesh.parent?.remove(this.confetti.mesh); this.confetti.mesh.geometry.dispose(); this.confetti = null; }
+    for (const cv of this.cards) cv.phys = null;
+  }
+  startConfetti(coins) {
+    const n = this.lowfx ? 90 : 260;
+    const geo = coins ? new THREE.CylinderGeometry(0.11, 0.11, 0.02, 18) : new THREE.PlaneGeometry(0.09, 0.14);
+    const mat = coins ? new THREE.MeshStandardMaterial({ color: 0xf2c14e, metalness: 0.8, roughness: 0.25, emissive: 0x4a3200 }) : new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    const mesh = new THREE.InstancedMesh(geo, mat, n);
+    const parts = [];
+    const colors = [0xffd34d, 0xff5d6c, 0x5ad1ff, 0x7dffb0, 0xffffff, 0xc58bff];
+    const c = new THREE.Color();
+    for (let i = 0; i < n; i++) {
+      parts.push({ x: (Math.random() - 0.5) * this.bw * 1.2, y: 6 + Math.random() * 8, z: (Math.random() - 0.5) * this.bh * 1.1, vy: -(1 + Math.random() * 1.5), rx: Math.random() * TAU, ry: Math.random() * TAU, sx: (Math.random() - 0.5) * 6, sy: (Math.random() - 0.5) * 6, ph: Math.random() * TAU });
+      if (!coins) mesh.setColorAt(i, c.set(colors[i % colors.length]));
+    }
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 40;
+    this.top.add(mesh);
+    this.confetti = { mesh, parts, t: 0 };
+  }
+
+  // ------------------------------------------------------------ frame
+  frame(now = performance.now()) {
+    const dt = Math.min(0.1, Math.max(0, (now - this.last) / 1000));
+    this.last = now;
+    this.time += dt;
+    let active = this.dirty;
+    this.dirty = false;
+    const m4 = new THREE.Matrix4();
+
+    if (this.dragging) {
+      active = true;
+      const dr = this.dragging;
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+      const pp = this.planePoint(DRAG_H) || new THREE.Vector3();
+      dr.ids.forEach((id, j) => {
+        const cv = this.cards[id];
+        const tx = pp.x + dr.grab.x + cv.drag.rel.x, tz = pp.z + dr.grab.z + cv.drag.rel.z;
+        const k = 1 - Math.exp(-dt * (34 - Math.min(j, 6) * 3.5));
+        const px = cv.pos.x, pz = cv.pos.z;
+        cv.pos.x += (tx - cv.pos.x) * k;
+        cv.pos.z += (tz - cv.pos.z) * k;
+        cv.pos.y += (DRAG_H + j * 0.02 - cv.pos.y) * (1 - Math.exp(-dt * 18));
+        const vx = (cv.pos.x - px) / Math.max(dt, 1e-3), vz = (cv.pos.z - pz) / Math.max(dt, 1e-3);
+        cv.tiltZ += (clamp(-vx * 0.035, -0.32, 0.32) - cv.tiltZ) * (1 - Math.exp(-dt * 12));
+        cv.tiltX += (clamp(vz * 0.035, -0.32, 0.32) - cv.tiltX) * (1 - Math.exp(-dt * 12));
+        const restUp = cv.rest ? cv.rest.up : true;
+        restQuat(restUp, 0, cv.quat);
+        _e.set(cv.tiltX, 0, cv.tiltZ, 'XYZ');
+        cv.quat.premultiply(_q.setFromEuler(_e));
+      });
+      const best = this.resolveDrop();
+      dr.best = best;
+      if (best >= 0) {
+        const pile = this.st.p[best];
+        let p;
+        if (pile.length) p = this.poses[pile[pile.length - 1]].pos;
+        else { const s = this.lay.piles[best]; p = _v.set(s.x - this.cx, 0.004 + (s.z || 0), s.y - this.cz); }
+        this.setDropGlow(best);
+        this.dropGlow.position.set(p.x, p.y - 0.004, p.z);
+        this.dropGlow.material.opacity = 0.65 + 0.3 * Math.sin(this.time * 9);
+      } else this.setDropGlow(-1);
+    }
+
+    for (const cv of this.cards) {
+      let moving = false;
+      if (cv.tween) {
+        const tw = cv.tween;
+        tw.t += dt;
+        moving = true;
+        if (tw.t >= tw.delay) {
+          const raw = Math.min(1, (tw.t - tw.delay) / tw.dur);
+          const e = easeOut(raw);
+          const r = cv.rest;
+          cv.pos.lerpVectors(tw.from, r.pos, e);
+          cv.pos.y += tw.arc * Math.sin(Math.PI * Math.min(1, raw * 1.05));
+          cv.quat.slerpQuaternions(tw.fromQ, r.quat, tw.flip ? easeInOut(raw) : e);
+          if (raw >= 1) {
+            cv.tween = null;
+            cv.pos.copy(r.pos); cv.quat.copy(r.quat);
+            this.setLayer(cv, 0);
+            this.hooks.landed?.(cv.id);
+          }
+        }
+      } else if (cv.phys) {
+        const ph = cv.phys;
+        ph.t += dt;
+        moving = true;
+        if (ph.t > ph.delay) {
+          ph.vy -= 9.8 * dt;
+          cv.pos.x += ph.vx * dt; cv.pos.y += ph.vy * dt; cv.pos.z += ph.vz * dt;
+          if (cv.pos.y < CT / 2 + 0.01 && ph.vy < 0) { cv.pos.y = CT / 2 + 0.01; ph.vy = -ph.vy * 0.62; ph.wx *= 0.7; ph.wz *= 0.7; }
+          _e.set(ph.wx * dt, 0, ph.wz * dt);
+          cv.quat.multiply(_q.setFromEuler(_e));
+          ph.stampT += dt;
+          if (!this.lowfx && ph.stampT > 0.045 && this.stamps.length < 700 && Math.abs(cv.pos.x) < this.bw) {
+            ph.stampT = 0;
+            const s = new THREE.Mesh(this.geo, cv.mesh.material);
+            s.position.copy(cv.pos); s.quaternion.copy(cv.quat);
+            this.scene.add(s);
+            this.stamps.push(s);
+          }
+        }
+      } else if (!cv.drag && cv.rest) {
+        // ease hover / lift / shake
+        cv.hover += (cv.hoverT - cv.hover) * (1 - Math.exp(-dt * 14));
+        cv.lift += (cv.liftT - cv.lift) * (1 - Math.exp(-dt * 12));
+        const extra = cv.hover * 0.035 + cv.lift;
+        const sh = cv.shake > 0 ? Math.sin(cv.shake * 60) * 0.05 * (cv.shake / 0.4) : 0;
+        if (cv.shake > 0) cv.shake = Math.max(0, cv.shake - dt);
+        const ty = cv.rest.pos.y + extra;
+        if (Math.abs(cv.pos.y - ty) > 1e-5 || sh || Math.abs(cv.pos.x - cv.rest.pos.x) > 1e-5) {
+          cv.pos.set(cv.rest.pos.x + sh, ty, cv.rest.pos.z);
+          cv.quat.copy(cv.rest.quat);
+          moving = true;
+          this.setLayer(cv, extra > 0.02 ? 1 : 0);
+        }
+      }
+      if (cv.drag) moving = true;
+      if (moving || active) {
+        active = active || moving;
+        cv.mesh.position.copy(cv.pos);
+        cv.mesh.quaternion.copy(cv.quat);
+        cv.mesh.visible = !cv.hidden || !!cv.tween;
+        // shadow
+        const lifted = cv.layer === 1;
+        const h = lifted ? Math.max(0, cv.pos.y - (cv.rest ? cv.rest.pos.y : 0)) : 0;
+        const sh = cv.shadow;
+        const waiting = cv.tween && cv.tween.t < cv.tween.delay;
+        sh.visible = cv.mesh.visible && !waiting && !cv.phys && (lifted || !cv.rest || cv.rest.shadow !== false);
+        if (lifted) {
+          sh.position.set(cv.pos.x + 0.04 + h * 0.18, Math.max(0.003, (cv.rest?.pos.y || 0) - CT), cv.pos.z + 0.06 + h * 0.22);
+          const s = 1 + h * 0.12;
+          sh.scale.set(s, 1, s);
+          sh.material.opacity = clamp(0.36 - h * 0.12, 0.12, 0.36);
+        } else {
+          sh.position.set(cv.pos.x + 0.03, cv.pos.y - CT / 2 - 0.0015, cv.pos.z + 0.05);
+          sh.scale.set(1, 1, 1);
+        }
+        _e.setFromQuaternion(cv.quat, 'YXZ');
+        sh.rotation.set(0, _e.y, 0);
+      }
+    }
+
+    // hint glows follow their cards and pulse
+    if (this.hint) {
+      active = true;
+      const h = this.hint;
+      h.t += dt;
+      const pulse = 0.55 + 0.45 * Math.sin(this.time * 6);
+      for (const f of h.follow) {
+        const cv = this.cards[f.id];
+        f.g.position.set(cv.pos.x, cv.pos.y - CT, cv.pos.z);
+        _e.setFromQuaternion(cv.quat, 'YXZ');
+        f.g.rotation.set(0, _e.y, 0);
+      }
+      for (const g of h.glows) g.material.opacity = pulse;
+      if (h.line) h.line.material.dashOffset = (h.line.material.dashOffset || 0) - dt * 0.6;
+      if (h.line) h.line.material.opacity = 0.6 + 0.4 * pulse;
+      if (h.t > h.duration) this.clearHint();
+    }
+    if (this.selGlows?.length) {
+      active = true;
+      for (const g of this.selGlows) {
+        const cv = this.cards[g.userData.follow];
+        g.position.set(cv.pos.x, cv.pos.y - CT, cv.pos.z);
+        g.material.opacity = 0.7 + 0.3 * Math.sin(this.time * 5);
+      }
+    }
+    if (this.sparkles?.length) {
+      active = true;
+      this.sparkles = this.sparkles.filter((s) => {
+        s.t += dt;
+        const a = s.pts.geometry.attributes.position;
+        for (let i = 0; i < a.count; i++) {
+          s.vel[i * 3 + 1] -= 6 * dt;
+          a.array[i * 3] += s.vel[i * 3] * dt; a.array[i * 3 + 1] += s.vel[i * 3 + 1] * dt; a.array[i * 3 + 2] += s.vel[i * 3 + 2] * dt;
+        }
+        a.needsUpdate = true;
+        s.pts.material.opacity = Math.max(0, 1 - s.t / 0.7);
+        if (s.t > 0.7) { s.pts.parent?.remove(s.pts); s.pts.geometry.dispose(); s.pts.material.dispose(); return false; }
+        return true;
+      });
+    }
+    if (this.confetti) {
+      active = true;
+      const cf = this.confetti;
+      cf.t += dt;
+      const o = new THREE.Object3D();
+      cf.parts.forEach((p, i) => {
+        p.y += p.vy * dt; p.x += Math.sin(cf.t * 2 + p.ph) * dt * 0.6;
+        p.rx += p.sx * dt; p.ry += p.sy * dt;
+        if (p.y < 0.05) { p.y = 0.05; p.vy = 0; p.sx = p.sy = 0; }
+        o.position.set(p.x, p.y, p.z); o.rotation.set(p.rx, p.ry, 0); o.updateMatrix();
+        cf.mesh.setMatrixAt(i, o.matrix);
+      });
+      cf.mesh.instanceMatrix.needsUpdate = true;
+    }
+
+    if (active) {
+      this.updateBadges();
+      const r = this.renderer;
+      r.clear();
+      r.render(this.scene, this.camera);
+      r.clearDepth();
+      r.render(this.top, this.camera);
+    }
+    void m4;
+  }
+}
+
+export function detectSoftwareGL() {
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /swiftshader|llvmpipe|softpipe|software/i.test(name);
+  } catch {
+    return false;
+  }
+}
+
+export function webglAvailable() {
+  try {
+    const c = document.createElement('canvas');
+    return !!(c.getContext('webgl2') || c.getContext('webgl'));
+  } catch { return false; }
+}
