@@ -25,3 +25,23 @@ renderMyStats();
 onProfile(() => renderMyStats());
 setInterval(renderMyStats, 5000);
 drawAllThumbs();
+
+// ?fps=1 — on-screen performance meter, to check smoothness on your own device
+if (q.has('fps')) {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:200;padding:6px 10px;border-radius:10px;background:rgba(0,0,0,.75);color:#9fffbf;font:600 12px/1.4 ui-monospace,monospace;pointer-events:none;white-space:pre';
+  document.body.appendChild(el);
+  let gpu = 'unknown';
+  try { const gl = window.game.board.renderer.getContext(); const ext = gl.getExtension('WEBGL_debug_renderer_info'); if (ext) gpu = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)); } catch { /* ignore */ }
+  const times = [];
+  let last = performance.now();
+  const tick = (now) => { times.push(now - last); last = now; if (times.length > 120) times.shift(); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+  setInterval(() => {
+    if (!times.length) return;
+    const avg = times.reduce((a, b) => a + b, 0) / times.length;
+    const sorted = times.slice().sort((a, b) => a - b);
+    const p95 = sorted[Math.floor(sorted.length * 0.95)];
+    el.textContent = `${(1000 / avg).toFixed(0)} fps · p95 ${p95.toFixed(0)} ms · stutters ${times.filter((t) => t > 50).length}\nGPU: ${gpu.slice(0, 60)}\nresolution ×${window.game.board.pr.toFixed(2)}`;
+  }, 500);
+}

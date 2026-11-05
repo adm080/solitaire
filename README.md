@@ -18,6 +18,10 @@ Then open http://localhost:8080.
 node tools/build.mjs
 ```
 
+## Check smoothness on your device
+
+Add `?fps=1` to any game page, for example http://localhost:8080/games/klondike/?fps=1. A small meter in the corner shows the frame rate, 95th-percentile frame time, the number of stutters (frames over 50 ms) and which graphics card the browser is using. Drag a card around or play a few moves while watching it.
+
 ## Run the engine tests
 
 ```bash
