@@ -1,0 +1,59 @@
+# Solitaire Lounge
+
+36 free solitaire games on a real-time 3D card table, with Vegas coin tables, daily challenges and a bankroll that carries over between visits.
+
+It's a static site with no build tooling: vanilla ES modules and a vendored Three.js (`assets/vendor/three`). It runs on GitHub Pages or any static host.
+
+## Run it
+
+```bash
+python3 -m http.server 8080
+```
+
+Then open http://localhost:8080.
+
+## Regenerate pages after editing games or templates
+
+```bash
+node tools/build.mjs
+```
+
+## Run the engine tests
+
+```bash
+npm test
+```
+
+The tests deal every game, run random playouts that check no card is lost or duplicated, and replay solver solutions to confirm they actually win.
+
+## Games
+
+| Family | Games |
+| --- | --- |
+| Klondike | Klondike (Turn 1 / Turn 3), Thoughtful, Double Klondike, Whitehead, Easthaven, Canfield |
+| Vegas casino | Vegas Turn 1, Vegas Turn 3, Vegas TriPeaks, Vegas Golf, Vegas Pyramid |
+| Spider | Spider 1 / 2 / 4 suits, Spiderette, Scorpion |
+| FreeCell | FreeCell, Baker's Game, Eight Off, Seahaven Towers, Double FreeCell |
+| Pyramid & Peaks | Pyramid, TriPeaks, Golf, Aces Up |
+| Yukon | Yukon, Russian, Alaska |
+| Classics | Forty Thieves, Baker's Dozen, Beleaguered Castle, La Belle Lucie, Crescent, Calculation, Addiction (Gaps) |
+
+## Highlights
+
+- **Hints that count.** Hint runs a real solver in a Web Worker. When the next useful play is in the stock, it says *"Tap the stock 3 times, then move 4♠ onto 5♥"*. A bubble on the stock counts down with each tap.
+- **Rewind to the last winnable move.** When no moves are left, a banner offers to rewind. The solver searches back through your history and returns you to the last position that can still be won. The undone moves stay on the redo stack.
+- **Big, thumb-friendly controls.** Undo and Hint are the largest buttons in the dock. There is also redo, auto-finish, keyboard shortcuts (Z, Y, H, Space, F, N), and tap-to-move.
+- **3D table.** Procedural card art (pips, illustrated double-headed courts, themed backs), felt with a lamp glow, a wooden rail and soft shadows. Dragging uses a spring with tilt, and cards arc and flip. A win ends with a trailing card cascade and confetti.
+- **Vegas and progression.** Buy-ins and per-card payouts, high-roller tables unlocked by level, a daily bonus streak, free refills, XP levels, 18 achievements, and a shop for card backs and felts.
+- **Site structure.** Modelled on solitaired.com: game pages with how-to-play content, all-games directory, daily challenge calendar, stats, casino and shop.
+
+## Code map
+
+- `assets/js/engine/`: DOM-free rules engine (`core.js`), solver and hints (`solver.js`), worker, RNG, layout helpers.
+- `assets/js/games/`: game definitions: piles, rules, deal, layout and how-to-play content.
+- `assets/js/render/`: Three.js board (`board.js`), procedural card art and table textures.
+- `assets/js/ui/game.js`: game controller (HUD, dock, hints, rewind, Vegas, win flow).
+- `assets/js/site/`: profile (coins, XP, stats, achievements), shell (header, modals, toasts), thumbnails.
+- `tools/build.mjs`: generates every HTML page.
+
+All player data stays in the browser's `localStorage`. Coins have no cash value.
