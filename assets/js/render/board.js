@@ -117,14 +117,20 @@ export class Board {
 
     this.lowfx = this.opts.lowfx || detectSoftwareGL();
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.lowfx, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.lowfx ? 1 : 2));
+    // dynamic resolution: start at a sensible pixel ratio and adapt to the measured frame time
+    this.prMax = this.lowfx ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    this.prMin = 0.5;
+    this.pr = this.lowfx ? clamp(Math.sqrt(900000 / Math.max(1, window.innerWidth * window.innerHeight)), 0.5, 1) : this.prMax;
+    this.perf = { acc: 0, n: 0, lastAdj: 0, lastRender: 0 };
+    renderer.setPixelRatio(this.pr);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NeutralToneMapping ?? THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
     renderer.autoClear = false;
     renderer.setClearColor(0x050b08, 1);
     this.renderer = renderer;
-    this.maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    // anisotropic filtering multiplies texture samples per pixel — skip it where rendering is done in software
+    this.maxAniso = this.lowfx ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
     this.scene = new THREE.Scene();
     this.top = new THREE.Scene();
@@ -152,7 +158,8 @@ export class Board {
     this.feltMesh = null; this.rimMesh = null;
     this.floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x07100c }));
     this.floor.position.y = -0.4;
-    this.scene.add(this.floor);
+    // the clear colour already paints the background; the floor plane only adds overdraw
+    if (!this.lowfx) this.scene.add(this.floor);
 
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
@@ -294,7 +301,7 @@ export class Board {
     if (this.rimMesh) { this.scene.remove(this.rimMesh); this.rimMesh.geometry.dispose(); }
     // the gold inset line frames the playing area, not the whole felt
     const inner = { x: -this.bw / 2 - 0.42 - x0, y: -this.bh / 2 - 0.36 - z0, w: this.bw + 0.84, h: this.bh + 0.72 };
-    const tex = makeFeltTexture(this.opts.felt, fw, fh, { watermark: this.watermark, maxAniso: this.maxAniso, inner });
+    const tex = makeFeltTexture(this.opts.felt, fw, fh, { watermark: this.watermark, maxAniso: this.maxAniso, inner, lowfx: this.lowfx });
     const shape = new THREE.Shape();
     const r = 0.55, w2 = fw / 2, h2 = fh / 2;
     shape.moveTo(-w2 + r, -h2); shape.lineTo(w2 - r, -h2); shape.quadraticCurveTo(w2, -h2, w2, -h2 + r);
@@ -305,7 +312,8 @@ export class Board {
     const p = g.attributes.position, uv = g.attributes.uv;
     for (let i = 0; i < p.count; i++) { uv.setXY(i, p.getX(i) / fw + 0.5, p.getY(i) / fh + 0.5); }
     g.rotateX(-Math.PI / 2);
-    this.feltMesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex }));
+    // lighting is baked into the felt texture (lamp pool + vignette), so it needs no per-pixel shading
+    this.feltMesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: tex, color: 0xe8e8e8 }));
     this.feltMesh.position.set(fcx, 0, fcz);
     this.feltMesh.userData.felt = true;
     this.scene.add(this.feltMesh);
@@ -474,6 +482,27 @@ export class Board {
     }
     this.fitCamera();
     this.dirty = true;
+  }
+
+  /** Lower the resolution when frames are slow, raise it again when there is headroom. */
+  adaptResolution(now) {
+    const pf = this.perf;
+    const gap = now - pf.lastRender;
+    pf.lastRender = now;
+    if (gap > 250) { pf.acc = 0; pf.n = 0; return; } // idle period, not a slow frame
+    pf.acc += gap; pf.n++;
+    if (pf.n < 12) return;
+    const avg = pf.acc / pf.n;
+    pf.acc = 0; pf.n = 0;
+    if (now - pf.lastAdj < 1200) return;
+    let pr = this.pr;
+    if (avg > 40 && pr > this.prMin + 0.01) pr = Math.max(this.prMin, pr * (avg > 80 ? 0.78 : 0.88));
+    else if (avg < 20 && pr < this.prMax - 0.01) pr = Math.min(this.prMax, pr * 1.1);
+    if (pr === this.pr) return;
+    this.pr = pr;
+    pf.lastAdj = now;
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(this.width, this.height, false);
   }
 
   setInsets(ins) {
@@ -1093,6 +1122,7 @@ export class Board {
     }
 
     if (active) {
+      this.adaptResolution(now);
       this.updateBadges();
       const r = this.renderer;
       r.clear();

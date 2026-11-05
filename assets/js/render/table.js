@@ -49,9 +49,9 @@ function getNoiseTile() {
  * Bake the felt for a board. `w`,`h` are felt dimensions in table units, `inner` the playing
  * rectangle (relative to felt top-left) used for the gold inset line.
  */
-export function makeFeltTexture(theme, w, h, { watermark = '', maxAniso = 4, inner = null } = {}) {
+export function makeFeltTexture(theme, w, h, { watermark = '', maxAniso = 4, inner = null, lowfx = false } = {}) {
   const t = FELT_THEMES[theme] || FELT_THEMES.green;
-  const ppu = Math.min(150, 2400 / Math.max(w, h));
+  const ppu = Math.min(150, (lowfx ? 1024 : 2400) / Math.max(w, h));
   const W = Math.round(w * ppu), H = Math.round(h * ppu);
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const ctx = c.getContext('2d');
@@ -103,6 +103,7 @@ export function makeFeltTexture(theme, w, h, { watermark = '', maxAniso = 4, inn
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = maxAniso;
+  if (lowfx) { tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter; } // cheaper sampling on software renderers
   return tex;
 }
 
