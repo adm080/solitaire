@@ -146,7 +146,19 @@ kbd { padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255, 255, 255
 /* ------------------------------------------------------------------ game board */
 .game-root { position: relative; height: calc(100vh - var(--header-h)); height: calc(100svh - var(--header-h)); min-height: 440px; background: #050b08; }
 .board { position: absolute; inset: 0; overflow: hidden; background: #050b08; outline: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
-.board-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+/* the table: every card is its own bitmap, placed in perspective by the compositor (see render/board.js) */
+.board-stage { position: absolute; inset: 0; z-index: 0; overflow: hidden; isolation: isolate; contain: strict; touch-action: none; outline: none; cursor: default; background: radial-gradient(ellipse at 50% 42%, #0c1d14, #030705 85%); }
+.board-stage > * { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
+.board-stage canvas { display: block; max-width: none; }
+.board-stage [hidden] { display: none !important; }
+.board-stage .tbl, .board-stage .cd { will-change: transform; }
+.board-stage .sh, .board-stage .halo { display: none; box-sizing: border-box; border: 0 solid transparent; will-change: transform, opacity; }
+.board-stage .halo.pulse { animation: halo-pulse 1.05s ease-in-out infinite; }
+.board-stage .halo.late { animation-delay: -0.5s; }
+.board-stage .halo.dim { opacity: 0.45; }
+.board-stage .halo.on { opacity: 1; }
+.board-stage .fx { width: 100%; height: 100%; }
+@keyframes halo-pulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
 .board-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
 .pile-badge {
   position: absolute; left: 0; top: 0; min-width: 28px; height: 28px; padding: 0 7px; border-radius: 99px; display: flex; align-items: center; justify-content: center;

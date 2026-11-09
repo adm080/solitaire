@@ -31,8 +31,12 @@ if (q.has('fps')) {
   const el = document.createElement('div');
   el.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:200;padding:6px 10px;border-radius:10px;background:rgba(0,0,0,.75);color:#9fffbf;font:600 12px/1.4 ui-monospace,monospace;pointer-events:none;white-space:pre';
   document.body.appendChild(el);
-  let gpu = 'unknown';
-  try { const gl = window.game.board.renderer.getContext(); const ext = gl.getExtension('WEBGL_debug_renderer_info'); if (ext) gpu = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)); } catch { /* ignore */ }
+  let gpu = 'none (no WebGL)';
+  try {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+    if (gl) gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : 'unknown';
+  } catch { /* ignore */ }
   const times = [];
   let last = performance.now();
   const tick = (now) => { times.push(now - last); last = now; if (times.length > 120) times.shift(); requestAnimationFrame(tick); };
@@ -42,6 +46,7 @@ if (q.has('fps')) {
     const avg = times.reduce((a, b) => a + b, 0) / times.length;
     const sorted = times.slice().sort((a, b) => a - b);
     const p95 = sorted[Math.floor(sorted.length * 0.95)];
-    el.textContent = `${(1000 / avg).toFixed(0)} fps · p95 ${p95.toFixed(0)} ms · stutters ${times.filter((t) => t > 50).length}\nGPU: ${gpu.slice(0, 60)}\nresolution ×${window.game.board.pr.toFixed(2)}`;
+    const s = window.game.board?.stats?.() || {};
+    el.textContent = `${(1000 / avg).toFixed(0)} fps · p95 ${p95.toFixed(0)} ms · stutters ${times.filter((t) => t > 50).length}\nGPU: ${gpu.slice(0, 60)}${s.software ? ' (software)' : ''}\ncards ${s.cardPx} px wide at ×${s.dpr} (native) · ${s.moving} moving · ${(s.frameMs || 0).toFixed(2)} ms per frame`;
   }, 500);
 }

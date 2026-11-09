@@ -77,7 +77,7 @@ export function drawSuit(ctx, suit, x, y, size, color, rot = 0) {
   ctx.restore();
 }
 
-function rr(ctx, x, y, w, h, r) {
+export function rr(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
   ctx.arcTo(x + w, y, x + w, y + h, r);

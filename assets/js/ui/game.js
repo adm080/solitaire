@@ -4,7 +4,7 @@ import { createGame, applyMove, snapshot, restore, bestTarget, findSafeFoundatio
 import { hasUsefulMove } from '../engine/solver.js';
 import { randomDealNumber, dailyKey } from '../engine/rng.js';
 import { cardLabel } from '../engine/cards.js';
-import { Board, webglAvailable, VIEWS } from '../render/board.js';
+import { Board, VIEWS } from '../render/board.js';
 import { BACK_THEMES } from '../render/cardart.js';
 import { FELT_THEMES } from '../render/table.js';
 import { sfx } from './sound.js';
@@ -90,11 +90,14 @@ export class GameController {
     this.autoT = null;
     this.busy = false;
     this.buildDom();
-    if (!webglAvailable()) {
-      this.boardEl.innerHTML = '<div class="no-webgl"><h2>Your browser can’t show the 3D table</h2><p>Please enable hardware acceleration or try a recent version of Chrome, Edge, Firefox or Safari.</p></div>';
+    // the table needs neither WebGL nor a GPU; this only guards against a browser too old to run it at all
+    try {
+      this.board = new Board(this.boardEl, this.boardHooks(), { tilt: this.settings.tilt, bigIndex: this.settings.bigIndex, back: this.settings.back, felt: this.settings.felt, lowfx: this.settings.lowfx, view: this.settings.view || 'play' });
+    } catch (e) {
+      console.error(e);
+      this.boardEl.innerHTML = '<div class="no-webgl"><h2>Your browser can’t show the card table</h2><p>Please try a recent version of Chrome, Edge, Firefox or Safari.</p></div>';
       return;
     }
-    this.board = new Board(this.boardEl, this.boardHooks(), { tilt: this.settings.tilt, bigIndex: this.settings.bigIndex, back: this.settings.back, felt: this.settings.felt, lowfx: this.settings.lowfx, view: this.settings.view || 'play' });
     this.markView();
     this.observeInsets();
     this.bindKeys();
@@ -158,11 +161,14 @@ export class GameController {
   }
 
   observeInsets() {
-    const ro = new ResizeObserver(() => {
+    const measure = () => {
       const b = this.boardEl.getBoundingClientRect();
       const h = this.hudEl.getBoundingClientRect(), d = this.dockEl.getBoundingClientRect();
       this.board.setInsets({ top: Math.max(0, h.bottom - b.top) + 4, bottom: Math.max(0, b.bottom - d.top) + 4 });
-    });
+    };
+    // once right away, so the first deal already lands where the HUD leaves room
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(this.hudEl); ro.observe(this.dockEl); ro.observe(this.boardEl);
   }
 
@@ -329,7 +335,6 @@ export class GameController {
       const dur = this.board.dealIn(st);
       sfx.shuffle();
       setTimeout(() => sfx.deal(), 250);
-      this.busyUntil = performance.now() + Math.min(dur, 1.2) * 1000;
       setTimeout(() => this.afterChange({ settle: true }), dur * 1000);
     }
     this.renderHud();
@@ -495,16 +500,16 @@ export class GameController {
       moved.forEach((id, k) => delays.set(id, k * 0.05));
     }
     if (ev.redeal) { delays = new Map(); this.st.cards.forEach((_, id) => delays.set(id, Math.random() * 0.35)); sfx.shuffle(); }
-    this.board.sync(this.st, { delays });
-    // sounds & effects
+    // sounds and sparkles fire when the card touches down, not when the finger lets go
+    let onLand = null;
     if (ev.toFound || ev.removedRuns) {
-      sfx.found();
       const target = m.t === MOVE ? m.to : this.st.ix.found.find((f) => this.st.p[f].length) ?? -1;
-      if (target >= 0 && this.st.specs[target].kind === 'found') setTimeout(() => this.board.sparkle(target), 180);
+      onLand = () => { sfx.found(); if (target >= 0 && this.st?.specs[target]?.kind === 'found') this.board.sparkle(target); };
     } else if (ev.recycled) sfx.shuffle();
     else if (m.t === STOCK) sfx.flip();
-    else sfx.place();
-    if (ev.flips) setTimeout(() => sfx.flip(), 160);
+    else onLand = () => sfx.place();
+    this.board.sync(this.st, { delays, onLand });
+    if (ev.flips) setTimeout(() => sfx.flip(), 200);
     this.syncEarnings(m);
     this.afterChange({});
     return ev;
@@ -759,8 +764,8 @@ export class GameController {
       const m = findFoundationMove(this.st) || (this.st.def.canStock(this.st) ? { t: STOCK } : null);
       if (!m) { this.finishing = false; this.afterChange({}); return; }
       const ev = applyMove(this.st, m);
-      this.board.sync(this.st, { fast: true });
-      if (ev?.toFound) { sfx.found(); this.board.sparkle(m.to); }
+      const to = m.to;
+      this.board.sync(this.st, { fast: true, onLand: ev?.toFound ? () => { sfx.found(); this.board.sparkle(to); } : null });
       this.syncEarnings(m);
       this.renderHud();
       setTimeout(step, 85);
@@ -919,7 +924,7 @@ export class GameController {
 
   setView(name) {
     if (!VIEWS[name]) return;
-    if (!this.settings.tilt) { prof.setSetting('tilt', true); this.settings = prof.settings(); this.board.opts.tilt = true; }
+    if (!this.settings.tilt) prof.setSetting('tilt', true);
     prof.setSetting('view', name);
     this.settings = prof.settings();
     this.board.setView(name);
