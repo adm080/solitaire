@@ -77,7 +77,6 @@ ${canonical ? `<link rel="canonical" href="${ORIGIN}/${canonical}">` : ''}
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Playfair+Display:wght@700;800&display=swap">
 <link rel="stylesheet" href="${root}assets/css/site.css?v=${VERSION}">
-<script type="importmap">{ "imports": { "three": "${root}assets/vendor/three/three.module.min.js" } }</script>
 ${extraHead}
 </head>
 <body class="${bodyClass}" data-root="${root}">
