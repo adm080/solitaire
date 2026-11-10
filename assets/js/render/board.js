@@ -51,7 +51,7 @@ class Card {
     this.shown = false;
     this.clear();
     // what is currently painted / placed
-    this.gen = -1; this.key = null; this.rimOn = null; this.faceSide = false; this.zi = -1;
+    this.gen = -1; this.bandGen = -1; this.key = null; this.rimOn = null; this.faceSide = false; this.zi = -1;
     this.s = 1; this.hw = 0; this.hh = 0;
   }
   clear() {
@@ -84,7 +84,8 @@ export class Board {
     this.halos = [];
     this.shadows = []; this.freeShadows = []; this.pileShadows = [];
     this.arts = new Map(); this.artStyle = '';
-    this.gen = 0; this.sp = 0; this.ppu = 100; this.band = '';
+    this.gen = 0; this.bandGen = 0; this.stale = false; this.sp = 0; this.ppu = 100; this.band = '';
+    this.baked = null; this.bakeKey = ''; this.unsettled = false;
     this.width = 0; this.height = 0; this.dpr = 1;
     this.time = 0; this.raf = 0; this.last = 0; this.flyBase = 0;
     this.press = null; this.dragging = null; this.dropping = null;
@@ -139,7 +140,7 @@ export class Board {
     if (++pf.n >= 30) { pf.avg = pf.ms / pf.n; pf.ms = 0; pf.n = 0; }
     if (this.busy() && !this.manual) this.raf = requestAnimationFrame(this._frame);
   }
-  busy() { return this.active.size > 0 || !!this.dragging || !!this.viewAnim || this.fx.active; }
+  busy() { return this.active.size > 0 || !!this.dragging || !!this.viewAnim || this.stale || this.fx.active; }
   /** Advance every animation by dt seconds. */
   step(dt) {
     this.time += dt;
@@ -149,9 +150,12 @@ export class Board {
       const k = smooth(va.t);
       this.viewEl = va.fromEl + (va.toEl - va.fromEl) * k;
       this.viewAz = va.fromAz + (va.toAz - va.fromAz) * k;
-      if (va.t >= 1) { this.viewAnim = null; this.layoutBoard(true); }
-      else { this.fitCamera(); this.placeAll(); }
+      if (va.t >= 1) { this.viewAnim = null; this.viewEl = va.toEl; this.viewAz = va.toAz; }
+      // layout, table picture and card bitmaps were prepared for this view when the move began
+      this.fitCamera();
+      this.placeAll();
     }
+    if (this.stale) this.refreshEdges();
     if (this.dragging) this.updateDrag(dt);
     for (const c of this.active) this.advance(c, dt);
     if (this.fx.active) this.fx.update(dt);
@@ -172,10 +176,11 @@ export class Board {
     if (!this.st) return;
     if (first) { this.layoutBoard(false); return; }
     // keep everything in place right away; the layout itself (wide or narrow) follows once the size settles
+    this.unsettled = true;
     this.fitCamera();
     this.placeAll();
     clearTimeout(this.relayoutT);
-    this.relayoutT = setTimeout(() => this.layoutBoard(true), 90);
+    this.relayoutT = setTimeout(() => { this.unsettled = false; this.layoutBoard(true); }, 90);
   }
 
   camAngles() { return this.opts.tilt ? [this.viewEl, this.viewAz] : [Math.PI / 2, 0]; }
@@ -255,7 +260,15 @@ export class Board {
     if (!animate || !this.st) { this.viewEl = v.el; this.viewAz = v.az; this.viewAnim = null; this.opts.tilt = true; this.layoutBoard(false); return; }
     // coming from the flat (untilted) table: start the move from straight above
     if (!this.opts.tilt) { this.viewEl = Math.PI / 2; this.viewAz = 0; this.opts.tilt = true; }
-    this.viewAnim = { fromEl: this.viewEl, fromAz: this.viewAz, toEl: v.el, toAz: v.az, t: 0 };
+    const fromEl = this.viewEl, fromAz = this.viewAz;
+    // Prepare everything for the new view now (layout, table picture, card bitmaps), so the one heavy
+    // frame sits under the click and the camera can then glide there and stop with nothing left to do.
+    this.viewAnim = { fromEl, fromAz, toEl: v.el, toAz: v.az, t: 0 };
+    this.viewEl = v.el; this.viewAz = v.az;
+    this.layoutBoard(true);
+    this.viewEl = fromEl; this.viewAz = fromAz;
+    this.fitCamera();
+    this.placeAll();
     this.wake();
   }
 
@@ -278,34 +291,50 @@ export class Board {
     if (!sp || Math.abs(want / sp - 1) > 0.07) sp = Math.round(want / 2) * 2;
     const [el, az] = this.camAngles();
     const k = CT / Math.tan(Math.max(el, 0.3)) * sp;      // how far the side of a card shows below its face
-    const band = `${Math.round(Math.sin(az) * k * 2)}|${Math.round(Math.cos(az) * k * 2)}`;
-    const style = `${sp}|${BACK_THEMES[this.opts.back] ? this.opts.back : 'royal'}|${this.bigFaces() ? 1 : 0}`;
-    if (style !== this.artStyle) { this.artStyle = style; this.arts.clear(); this.gen++; }
-    if (sp === this.sp && band === this.band) return;
-    this.sp = sp; this.band = band; this.gen++;
-    const m = this.mpx = Math.ceil(MARGIN * sp);
-    this.artW = sp; this.artH = Math.round(sp * CH);
-    const w = this.bmpW = sp + 2 * m, h = this.bmpH = this.artH + 2 * m, r = CR * sp;
-    const mk = () => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
-    // contact shadow: a soft dark rim that grounds a card on whatever lies beneath it
-    const rim = this.rimBmp = mk();
-    let ctx = rim.getContext('2d');
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'; ctx.shadowBlur = 0.085 * sp; ctx.shadowOffsetX = 4000 + 0.012 * sp; ctx.shadowOffsetY = 0.028 * sp;
-    rr(ctx, m - 4000, m, sp, this.artH, r); ctx.fill();
-    // the card's side: the outline swept towards the camera, so cards look like slabs from every view
     const ex = Math.sin(az) * k, ey = Math.cos(az) * k, len = Math.hypot(ex, ey);
+    const band = `${sp}|${Math.round(ex * 2)}|${Math.round(ey * 2)}`;
+    // cards under about 46 px wide switch to the compact face, which stays readable on a phone
+    const style = `${sp}|${BACK_THEMES[this.opts.back] ? this.opts.back : 'royal'}|${this.opts.bigIndex ? 1 : 0}|${this.ppu < 46 ? 1 : 0}`;
+    if (style !== this.artStyle) { this.artStyle = style; this.arts.clear(); this.gen++; }
+    const mk = () => { const c = document.createElement('canvas'); c.width = this.bmpW; c.height = this.bmpH; return c; };
+    if (sp !== this.sp) {
+      this.sp = sp;
+      const m = this.mpx = Math.ceil(MARGIN * sp);
+      this.artW = sp; this.artH = Math.round(sp * CH);
+      this.bmpW = sp + 2 * m; this.bmpH = this.artH + 2 * m;
+      // contact shadow: a soft dark rim that grounds a card on whatever lies beneath it
+      const ctx = (this.rimBmp = mk()).getContext('2d');
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'; ctx.shadowBlur = 0.085 * sp; ctx.shadowOffsetX = 4000 + 0.012 * sp; ctx.shadowOffsetY = 0.028 * sp;
+      rr(ctx, m - 4000, m, sp, this.artH, CR * sp); ctx.fill();
+    }
+    if (band === this.band) return;
+    this.band = band;
+    // the card's side: the outline swept towards the camera, so cards look like slabs from every view.
+    // It changes with the camera; cards pick the new one up a few per frame (see refreshEdges).
+    const m = this.mpx, r = CR * sp;
     this.bandBmp = null;
     if (len >= 0.6) {
-      const bd = this.bandBmp = mk();
-      ctx = bd.getContext('2d');
+      const ctx = (this.bandBmp = mk()).getContext('2d');
       ctx.fillStyle = '#8a816d';
       rr(ctx, m + ex, m + ey, sp, this.artH, r); ctx.fill();
       ctx.fillStyle = '#d6cebb';
       const top = Math.max(0, 1 - 1 / len), steps = Math.ceil(len);
       for (let i = steps; i >= 0; i--) { const t = (i / steps) * top; rr(ctx, m + ex * t, m + ey * t, sp, this.artH, r); ctx.fill(); }
     }
+    this.bandGen++;
+    this.stale = true;
+    this.wake();
   }
-  bigFaces() { return this.opts.bigIndex || this.ppu < 46; }
+  /** Repaint a few cards whose edge is out of date; spread over frames so a camera move never stalls. */
+  refreshEdges() {
+    let n = 0;
+    for (const c of this.cards) {
+      if (!c.shown || c.bandGen === this.bandGen) continue;
+      if (++n > 8) return;
+      this.paint(c);
+    }
+    this.stale = false;
+  }
   /** Artwork for one face (0-51) or the back, at the current resolution; drawn on first use. */
   art(key) {
     let a = this.arts.get(key);
@@ -317,7 +346,7 @@ export class Board {
     rr(ctx, 0, 0, w, h, CR * w); ctx.clip();
     ctx.scale(w / ART_W, h / ART_H);
     if (key === 'back') drawBack(ctx, BACK_THEMES[this.opts.back] ? this.opts.back : 'royal');
-    else drawFace(ctx, (key % 13) + 1, Math.floor(key / 13), { bigIndex: this.bigFaces() });
+    else drawFace(ctx, (key % 13) + 1, Math.floor(key / 13), { bigIndex: this.opts.bigIndex, compact: this.ppu < 46 });
     ctx.restore();
     // a hairline keeps overlapping cards apart
     rr(ctx, 0.5, 0.5, w - 1, h - 1, CR * w); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(70, 58, 36, 0.4)'; ctx.stroke();
@@ -336,7 +365,7 @@ export class Board {
     if (c.rim) ctx.drawImage(this.rimBmp, 0, 0);
     if (this.bandBmp) ctx.drawImage(this.bandBmp, 0, 0);
     ctx.drawImage(this.art(key), this.mpx, this.mpx);
-    c.key = key; c.rimOn = c.rim;
+    c.key = key; c.rimOn = c.rim; c.bandGen = this.bandGen;
   }
 
   /** Write a card's picture and place from its animated state. */
@@ -373,6 +402,7 @@ export class Board {
     if (c.shown === on) return;
     c.shown = on;
     c.el.style.display = on ? 'block' : 'none';
+    if (on && c.bandGen !== this.bandGen && c.gen === this.gen) { this.stale = true; this.wake(); }
   }
   setZ(c, z) { if (c.zi !== z) { c.zi = z; c.el.style.zIndex = z; } }
 
@@ -493,8 +523,10 @@ export class Board {
     // a sliver of the wooden rail stays visible at the edges
     const vis = this.visibleRect();
     const shrinkX = (vis.x1 - vis.x0) * 0.035, shrinkZ = (vis.z1 - vis.z0) * 0.035;
-    x0 = Math.max(Math.min(x0, vis.x0 + shrinkX), -this.bw * 2); x1 = Math.min(Math.max(x1, vis.x1 - shrinkX), this.bw * 2);
-    z0 = Math.max(Math.min(z0, vis.z0 + shrinkZ), -this.bh * 2); z1 = Math.min(Math.max(z1, vis.z1 - shrinkZ), this.bh * 2);
+    // (bounded, so a low camera that sees to the horizon does not ask for an endless felt)
+    const lx = Math.max(this.bw * 2, this.bw / 2 + 14), lz = Math.max(this.bh * 2, this.bh / 2 + 14);
+    x0 = Math.max(Math.min(x0, vis.x0 + shrinkX), -lx); x1 = Math.min(Math.max(x1, vis.x1 - shrinkX), lx);
+    z0 = Math.max(Math.min(z0, vis.z0 + shrinkZ), -lz); z1 = Math.min(Math.max(z1, vis.z1 - shrinkZ), lz);
     const [el, az] = this.camAngles();
     const cot = 1 / Math.tan(Math.max(el, 0.3));
     const u = Math.min(this.ppu * this.dpr, Math.sqrt((this.lowfx ? 2.4e6 : 5e6) / ((x1 - x0 + 2.2) * (z1 - z0 + 2.2))));
@@ -517,8 +549,52 @@ export class Board {
   placeTable() {
     const t = this.tableRect;
     if (!t) return;
-    const k = this.dpr / (t.pxW / t.w);          // table units per CSS pixel of the picture
-    this.table.style.transform = this.cam.css(t.x0, 0, t.z0, k, 0, 0, 0, 0, k);
+    // without a GPU the table is copied from a pre-warped picture; while the camera or the window is
+    // moving, and always with a GPU, the flat picture is placed in perspective like everything else
+    const bake = this.lowfx && !this.viewAnim && !this.unsettled;
+    if (bake) this.bakeTable();
+    else {
+      const k = this.dpr / (t.pxW / t.w);        // table units per CSS pixel of the picture
+      this.table.style.transform = this.cam.css(t.x0, 0, t.z0, k, 0, 0, 0, 0, k);
+    }
+    if (this.baked) this.baked.style.display = bake ? 'block' : 'none';
+    this.table.style.display = bake ? 'none' : 'block';
+  }
+  /**
+   * Software renderers spend nearly all their time stretching the big table picture: every frame, across
+   * whatever part of the page changed. So with no GPU the table is warped once, here, into a canvas that
+   * maps 1:1 onto the screen, and from then on it only has to be copied.
+   */
+  bakeTable() {
+    const t = this.tableRect, d = this.dpr, cam = this.cam;
+    const key = `${this.tableKey}|${this.width}|${this.height}|${d}|${cam.mx.join()}|${cam.my.join()}|${cam.mw.join()}`;
+    if (key === this.bakeKey) return;
+    this.bakeKey = key;
+    const W = Math.round(this.width * d), H = Math.round(this.height * d);
+    let c = this.baked;
+    if (!c) { c = this.baked = document.createElement('canvas'); c.className = 'tbl flat'; this.stage.insertBefore(c, this.table); }
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; c.style.width = `${this.width}px`; c.style.height = `${this.height}px`; }
+    const ctx = c.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    // a fine grid of the table, each cell drawn with the affine map that fits it; cells overlap by a
+    // pixel so no seams show, and at this size the difference from true perspective is far below a pixel
+    const nx = Math.max(2, Math.ceil(t.w * this.ppu / 30)), nz = Math.max(2, Math.ceil(t.h * this.ppu / 30));
+    const sw = t.pxW / nx, sh = t.pxH / nz, row = nx + 1, p = this._pp;
+    const X = new Float64Array(row * (nz + 1)), Y = new Float64Array(row * (nz + 1));
+    for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+      cam.project(t.x0 + (i / nx) * t.w, 0, t.z0 + (j / nz) * t.h, p);
+      X[j * row + i] = p.x * d; Y[j * row + i] = p.y * d;
+    }
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const a = j * row + i, b = a + 1, e = a + row, f = e + 1;
+      if (Math.max(X[a], X[b], X[e], X[f]) < 0 || Math.min(X[a], X[b], X[e], X[f]) > W || Math.max(Y[a], Y[b], Y[e], Y[f]) < 0 || Math.min(Y[a], Y[b], Y[e], Y[f]) > H) continue;
+      const m11 = (X[b] - X[a]) / sw, m12 = (Y[b] - Y[a]) / sw, m21 = (X[e] - X[a]) / sh, m22 = (Y[e] - Y[a]) / sh;
+      const sx = i * sw, sy = j * sh;
+      ctx.setTransform(m11, m12, m21, m22, X[a] - m11 * sx - m21 * sy, Y[a] - m12 * sx - m22 * sy);
+      ctx.drawImage(this.table, sx - 1, sy - 1, sw + 2, sh + 2, sx - 1, sy - 1, sw + 2, sh + 2);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
   placeAll() {
     for (const c of this.cards) this.present(c);
@@ -748,7 +824,8 @@ export class Board {
         c.y = f.y0 + (r.y - f.y0) * e + f.arc * hump(u);
         c.yaw = f.yaw0 + (r.yaw - f.yaw0) * e;
         if (f.wob) c.x += f.wob * Math.sin(u * 19) * (1 - u) * (1 - u);
-        if (f.turn) c.flip = f.f0 + (f.f1 - f.f0) * smooth((u - 0.08) / 0.78);
+        // the card turns over while it travels (not after it has arrived), and is flat again before touchdown
+        if (f.turn) c.flip = f.f0 + (f.f1 - f.f0) * smooth((0.55 * e + 0.45 * u - 0.05) / 0.8);
         f.floor = f.floor0 + (f.floor1 - f.floor0) * e;
         moved = true;
         if (u >= 1) this.land(c, f);
@@ -872,8 +949,9 @@ export class Board {
     if (!this.st || !this.lay) return;
     for (const [pile, b] of this.badges) this.placeBadge(pile, b);
     if (this.bubble && this.bubble.pile < this.st.p.length) {
-      const s = this.pileScreen(this.bubble.pile, 'top');
-      this.bubble.el.style.transform = `translate(${s.x.toFixed(1)}px, ${(s.y - 8).toFixed(1)}px) translate(-50%, -100%)`;
+      // above the pile, but never tucked under the HUD: near the top edge it rests on the pile instead
+      const s = this.pileScreen(this.bubble.pile, 'top'), y = Math.max(s.y - 8, this.insets.top + 46);
+      this.bubble.el.style.transform = `translate(${s.x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`;
     }
   }
 

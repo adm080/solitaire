@@ -132,10 +132,38 @@ function drawIndex(ctx, rank, suit, color, opts) {
   if (!big) drawSuit(ctx, suit, 58, 134, 44, color);
 }
 
+/**
+ * Face for very small cards (phones with seven to ten columns): one oversized corner index, a big
+ * suit, and for court cards a single large portrait. Everything that would turn to dust is left out.
+ */
+function drawCompact(ctx, rank, suit, color) {
+  const W = ART_W, H = ART_H, txt = RANK_TXT[rank];
+  ctx.fillStyle = color;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = `bold 184px ${SERIF}`;
+  ctx.save();
+  ctx.translate(24, 160);
+  if (txt === '10') ctx.scale(0.66, 1);
+  ctx.fillText(txt, 0, 0);
+  ctx.restore();
+  drawSuit(ctx, suit, W - 94, 96, 128, color);
+  if (rank > 10) {
+    const s = 1.36;
+    ctx.save();
+    ctx.translate(W / 2 - 130 * s, H - 34 - 188 * s);
+    ctx.scale(s, s);
+    courtHalf(ctx, rank, suit, PALETTES[suit], color);
+    ctx.restore();
+    ctx.fillStyle = color; ctx.fillRect(40, H - 36, W - 80, 5);
+  } else drawSuit(ctx, suit, W / 2, H * 0.66, rank === 1 ? 270 : 240, color);
+}
+
 export function drawFace(ctx, rank, suit, opts = {}) {
   const W = ART_W, H = ART_H;
   const color = suit === 1 || suit === 3 ? RED : BLACK;
   paper(ctx, W, H);
+  if (opts.compact) return drawCompact(ctx, rank, suit, color);
   drawIndex(ctx, rank, suit, color, opts);
   ctx.save();
   ctx.translate(W, H);

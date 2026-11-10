@@ -152,6 +152,7 @@ kbd { padding: 1px 6px; border-radius: 5px; border: 1px solid rgba(255, 255, 255
 .board-stage canvas { display: block; max-width: none; }
 .board-stage [hidden] { display: none !important; }
 .board-stage .tbl, .board-stage .cd { will-change: transform; }
+.board-stage .tbl.flat { will-change: auto; transform: none; }
 .board-stage .sh, .board-stage .halo { display: none; box-sizing: border-box; border: 0 solid transparent; will-change: transform, opacity; }
 .board-stage .halo.pulse { animation: halo-pulse 1.05s ease-in-out infinite; }
 .board-stage .halo.late { animation-delay: -0.5s; }
