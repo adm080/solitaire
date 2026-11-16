@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ALL_GAMES, GAMES, FAMILIES } from '../assets/js/games/index.js';
 import { createGame, legalMoves, applyMove, snapshot, restore, cloneState, STOCK, MOVE, canAutoFinish } from '../assets/js/engine/core.js';
-import { solve, findHint, stockTapsToUseful, findLastWinnable } from '../assets/js/engine/solver.js';
+import { solve, findHint, stockTapsToUseful, findLastWinnable, hasUsefulMove } from '../assets/js/engine/solver.js';
 import { makeRng } from '../assets/js/engine/rng.js';
 
 function cardsOnTable(st) {
@@ -94,6 +94,55 @@ test('hint returns a stock count when only stock taps help', () => {
     }
   }
   assert.ok(found, 'some deal starts with stock taps');
+});
+
+// Following the hint button used to go round in circles: a card off a foundation and home again
+// (Vegas, Klondike), to a free cell and back (FreeCell), between two columns and back (Spider), between
+// two gaps (Addiction). Hints must always move forward, and only a solver's winning line may take a
+// card back off a foundation.
+const HINT_LOOP_GAMES = [['vegas', 4], ['vegas-turn-3', 3], ['klondike', 3], ['freecell', 3], ['spider-2-suits', 2], ['addiction', 2]];
+for (const [id, deals] of HINT_LOOP_GAMES) {
+  test(`${id}: following hints never goes round in circles`, () => {
+    const budget = { maxNodes: 4000, maxMs: 50 };
+    for (let seed = 1; seed <= deals; seed++) {
+      const st = createGame(GAMES[id], {}, String(seed));
+      const seen = new Set();
+      for (let step = 0; step < 200; step++) {
+        const key = st.p.join('|') + '#' + st.up.join('') + '#' + st.v.pass;
+        assert.ok(!seen.has(key), `${id} deal ${seed}: hints went round in a circle`);
+        seen.add(key);
+        if (st.def.isWon(st)) break;
+        const h = findHint(st, budget);
+        if (h.kind === 'none') break;
+        for (let k = 0; h.kind === 'stock' && k < h.count; k++) applyMove(st, { t: STOCK });
+        const m = h.kind === 'move' ? h.move : h.then;
+        if (!m) continue;
+        if (m.t === MOVE && h.source !== 'solver') assert.notEqual(st.specs[m.f].kind, 'found', `${id} deal ${seed}: hint takes a card off a foundation`);
+        assert.ok(applyMove(st, m), `${id} deal ${seed}: hinted move is legal`);
+      }
+    }
+  });
+}
+
+// The case reported from play: a Vegas dead end where the only legal move left is taking a card back
+// off a foundation. That is not a useful move, so there is no hint and the "no more moves" banner shows.
+test('vegas: a dead end with only a takeback left has no hint and no useful move', () => {
+  let found = 0;
+  for (let seed = 1; seed <= 12 && found < 2; seed++) {
+    const st = createGame(GAMES.vegas, {}, String(seed));
+    for (let step = 0; step < 200; step++) {
+      const h = findHint(st, { maxNodes: 4000, maxMs: 50 });
+      if (h.kind === 'none') break;
+      for (let k = 0; h.kind === 'stock' && k < h.count; k++) applyMove(st, { t: STOCK });
+      const m = h.kind === 'move' ? h.move : h.then;
+      if (m) applyMove(st, m);
+    }
+    const takebacks = legalMoves(st).filter((m) => m.t === MOVE && st.specs[m.f].kind === 'found');
+    if (st.def.isWon(st) || !takebacks.length || hasUsefulMove(st)) continue;
+    assert.equal(findHint(st, { maxNodes: 4000, maxMs: 50 }).kind, 'none', `vegas deal ${seed}: asking again still gives no hint`);
+    found++;
+  }
+  assert.ok(found > 0, 'found a dead end where only a takeback is legal');
 });
 
 test('stockTapsToUseful counts draws to the first playable waste card', () => {
