@@ -61,6 +61,7 @@ class Card {
     this.rest = null; this.zRest = Z.rest; this.rim = false;
     this.fly = null; this.drag = null; this.shadow = null;
     this.hover = false; this.press = false; this.sel = false; this.pulse = false; this.shake = 0;
+    this.gone = false;                      // jumped off the table in the win cascade
   }
 }
 
@@ -272,7 +273,9 @@ export class Board {
     this.wake();
   }
 
-  setTheme({ felt, back, bigIndex, tilt } = {}) {
+  setTheme({ felt, back, bigIndex, tilt, lowfx } = {}) {
+    // "reduce effects" also switches on the paths meant for machines without a GPU
+    if (lowfx !== undefined) { this.opts.lowfx = !!lowfx; this.lowfx = !!lowfx || this.soft; this.fx.lowfx = this.lowfx; }
     if (back && back !== this.opts.back) this.opts.back = back;
     if (bigIndex !== undefined) this.opts.bigIndex = !!bigIndex;
     if (tilt !== undefined) this.opts.tilt = !!tilt;
@@ -399,6 +402,7 @@ export class Board {
     if (c.shadow) this.castShadow(c);
   }
   show(c, on) {
+    if (c.gone) on = false;
     if (c.shown === on) return;
     c.shown = on;
     c.el.style.display = on ? 'block' : 'none';
@@ -1268,7 +1272,7 @@ export class Board {
       if (!r || r.hidden) return;
       const s = this.project(r.x, r.y + CT / 2, r.z), e = this.project(r.x + 1, r.y + CT / 2, r.z);
       const w = Math.hypot(e.x - s.x, e.y - s.y);
-      const it = { img: null, x: s.x, y: s.y, w, h: w * CH, delay: 0.3 + k * gap, launch: () => { it.img = this.art(c.face); this.show(c, false); } };
+      const it = { img: null, x: s.x, y: s.y, w, h: w * CH, delay: 0.3 + k * gap, launch: () => { it.img = this.art(c.face); c.gone = true; this.show(c, false); } };
       items.push(it);
     });
     this.fx.cascade(items, this.height - Math.max(0, this.insets.bottom - 10));
@@ -1279,7 +1283,7 @@ export class Board {
     if (!this.celebrating && !this.fx.active) return;
     this.celebrating = false;
     this.fx.clear();
-    for (const c of this.cards) if (c.rest) { this.show(c, !c.rest.hidden); this.present(c); }
+    for (const c of this.cards) { c.gone = false; if (c.rest) { this.show(c, !c.rest.hidden); this.present(c); } }
   }
 
   /** Numbers for the ?fps=1 meter. */

@@ -1033,7 +1033,7 @@ export class GameController {
 
   applySettings() {
     this.settings = prof.settings();
-    this.board.setTheme({ back: this.settings.back, felt: this.settings.felt, bigIndex: this.settings.bigIndex, tilt: this.settings.tilt });
+    this.board.setTheme({ back: this.settings.back, felt: this.settings.felt, bigIndex: this.settings.bigIndex, tilt: this.settings.tilt, lowfx: this.settings.lowfx });
     this.markView();
     this.renderHud();
   }

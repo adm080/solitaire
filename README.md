@@ -22,6 +22,12 @@ node tools/build.mjs
 
 Add `?fps=1` to any game page, for example http://localhost:8080/games/klondike/?fps=1. A small meter in the corner shows the frame rate, 95th-percentile frame time, the number of stutters (frames over 50 ms), which graphics card the browser is using (or that it has none), the size cards are drawn at, and how long the table's own work takes per frame. Drag a card around or play a few moves while watching it.
 
+To measure instead of watch, `tools/perf/bench.mjs` drives a private headless Chrome through the same scenarios (deal, drag, stock, camera, win, a 104-card deal) on a real GPU, on software rendering and on software rendering pinned to two cores:
+
+```bash
+node tools/perf/bench.mjs http://localhost:8080
+```
+
 ## Run the engine tests
 
 ```bash
@@ -59,5 +65,6 @@ The tests deal every game, run random playouts that check no card is lost or dup
 - `assets/js/ui/game.js`: game controller (HUD, dock, hints, rewind, Vegas, win flow).
 - `assets/js/site/`: profile (coins, XP, stats, achievements), shell (header, modals, toasts), thumbnails.
 - `tools/build.mjs`: generates every HTML page.
+- `tools/perf/`: frame-rate benchmark (headless Chrome over the DevTools protocol, no packages).
 
 All player data stays in the browser's `localStorage`. Coins have no cash value.
