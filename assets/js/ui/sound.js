@@ -269,14 +269,14 @@ const PACKS = { classic, felt, crisp, chimes, arcade, quiet };
 
 /** Sound packs shown in Settings, in display order. */
 export const SOUND_PACKS = [
-  { id: 'felt', name: 'Soft felt', desc: 'Muffled cards on cloth; marimba notes climb as you build each foundation.' },
   { id: 'crisp', name: 'Real deck', desc: 'Sharp snaps, flicks and a proper riffle shuffle on a hard table.' },
+  { id: 'felt', name: 'Soft felt', desc: 'Muffled cards on cloth; marimba notes climb as you build each foundation.' },
   { id: 'chimes', name: 'Chimes', desc: 'Calm wooden clicks; a bell for every card home, rising with its rank.' },
   { id: 'arcade', name: 'Arcade', desc: '8-bit blips; foundations climb a major scale.' },
   { id: 'quiet', name: 'Quiet', desc: 'Soft taps only, no tunes. One gentle chime when you win.' },
   { id: 'classic', name: 'Classic', desc: 'The original Solitaire Lounge sounds.' },
 ];
-export const DEFAULT_SOUND_PACK = 'classic';
+export const DEFAULT_SOUND_PACK = 'crisp'; // chosen by the owner in v1.2.2
 
 let pack = PACKS[DEFAULT_SOUND_PACK];
 export function setSoundPack(id) { pack = PACKS[id] || PACKS[DEFAULT_SOUND_PACK]; }

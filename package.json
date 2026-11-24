@@ -1,6 +1,6 @@
 {
   "name": "solitaire-lounge",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "description": "Solitaire Lounge — 35+ free solitaire games on a 3D felt table, with Vegas coin tables.",
   "type": "module",

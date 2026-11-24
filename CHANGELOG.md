@@ -2,6 +2,10 @@
 
 Every released version is also a git tag (`v1.0.0`, `v1.1.0`, …), so any of them can be played again. See "Play an older version" in the README.
 
+## 1.2.2 (2026-11-24)
+
+- **Real deck** is the default sound style (it was Classic) and is listed first in Settings → Sound. Anyone who already picked a style keeps their pick.
+
 ## 1.2.1 (2026-11-24)
 
 - Desktop icon: the launcher's server now tells the browser to check for newer files every time (`Cache-Control: no-cache`), so the game window always shows the version in this folder. Before, Chrome could keep showing an older copy of some scripts for hours after an update, or mix old and new ones.
