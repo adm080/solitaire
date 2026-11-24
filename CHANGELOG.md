@@ -2,6 +2,10 @@
 
 Every released version is also a git tag (`v1.0.0`, `v1.1.0`, …), so any of them can be played again. See "Play an older version" in the README.
 
+## 1.2.4 (2026-11-24)
+
+- Tapping a picked-up card (the one glowing blue) a second time sends it to the best spot by itself, so you never have to drag. Tapping where it should go still works too. If the card has nowhere to go, it shakes.
+
 ## 1.2.3 (2026-11-24)
 
 - Fixed: after an update the page could show the new version number while still running the old game code (old sounds, old settings), because the browser kept its copies of scripts whose addresses never changed. Every page now carries an import map that gives each script a new address per version (`sound.js?v=1.2.3`), so old copies can't be reused. The solver worker is versioned the same way.

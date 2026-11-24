@@ -413,7 +413,16 @@ export class GameController {
         if (t >= 0 && st.specs[t].kind === 'found') return this.doMove({ t: MOVE, f: p, i, to: t });
       }
       if (def.canDrag(st, p, i)) {
-        if (this.selected && this.selected.p === p && this.selected.i === i) return this.clearSelection();
+        if (this.selected && this.selected.p === p && this.selected.i === i) {
+          this.clearSelection();
+          if (def.tapSelect) return;
+          // second tap on the picked-up card: send it where it fits, no drag needed
+          const t = bestTarget(st, p, i);
+          if (t >= 0) return this.doMove({ t: MOVE, f: p, i, to: t });
+          this.board.shake(st.p[p].slice(i));
+          sfx.invalid();
+          return;
+        }
         this.selected = { p, i };
         this.board.setSelected(st.p[p].slice(i));
         sfx.pick();
@@ -998,7 +1007,7 @@ export class GameController {
       title: `How to play ${esc(this.def.short)}`,
       className: 'rules-modal',
       body: `<p>${esc(i.about || '')}</p><h3>Rules</h3><ul>${(i.rules || []).map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
-        <h3>Controls</h3><ul><li>${this.settings.tapToMove || this.def.tapSelect ? '<b>Drag</b> cards, or <b>tap</b> a card to send it to the best spot.' : '<b>Drag</b> cards, or <b>tap</b> a card to pick it up, then tap where it should go.'}</li><li><b>Hint</b> uses a real solver and tells you exactly how many times to tap the stock.</li><li>Stuck? <b>Rewind</b> jumps back to the last position that can still be won.</li>
+        <h3>Controls</h3><ul><li>${this.settings.tapToMove || this.def.tapSelect ? '<b>Drag</b> cards, or <b>tap</b> a card to send it to the best spot.' : '<b>Drag</b> cards, or <b>tap</b> a card to pick it up, then tap where it should go. Tap it a second time and it goes to the best spot by itself.'}</li><li><b>Hint</b> uses a real solver and tells you exactly how many times to tap the stock.</li><li>Stuck? <b>Rewind</b> jumps back to the last position that can still be won.</li>
         <li>Keys: <kbd>Z</kbd> undo · <kbd>Y</kbd> redo · <kbd>H</kbd> hint · <kbd>Space</kbd> stock · <kbd>F</kbd> finish · <kbd>N</kbd> new game</li></ul>`,
       actions: [{ label: 'Play', cls: 'gold' }],
     });
@@ -1010,7 +1019,7 @@ export class GameController {
     const root = document.body.dataset.root || '/';
     const toggle = ([k, l, hint]) => `<label class="toggle"><input type="checkbox" data-k="${k}" ${s[k] ? 'checked' : ''}><span class="sw"></span><span>${l}${hint ? `<small>${hint}</small>` : ''}</span></label>`;
     const play = [
-      ['tapToMove', 'Tap a card to send it where it fits', 'Off: tap a card to pick it up, then tap where it goes.'],
+      ['tapToMove', 'Tap a card to send it where it fits', 'Off: the first tap picks a card up. Tap where it goes, or tap it again and it goes to the best spot by itself.'],
       ['autoCollect', 'Send cards to the foundations automatically', 'Off: you move every card home yourself.'],
     ];
     const table = [['tilt', '3D tilted table'], ['bigIndex', 'Large, easy-read cards'], ['showTimer', 'Show the timer'], ['lowfx', 'Reduce effects (faster on old devices)']];
