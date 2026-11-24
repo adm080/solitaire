@@ -1,5 +1,5 @@
 import { initShell, $, $$, fmt, openDailyBonus, offerRefill, refillText, toast } from '../site/shell.js';
-import { profile, onProfile, dailyAvailable, dailyBonusAmount, nextDailyStreak, levelInfo, STAKES, stakeUnlocked, refillAvailable } from '../site/profile.js';
+import { profile, onProfile, dailyAvailable, dailyBonusAmount, nextDailyStreak, levelInfo, STAKES, stakeUnlocked, refillAvailable, REFILL_COINS } from '../site/profile.js';
 import { GAMES } from '../games/index.js';
 import { store } from '../site/store.js';
 
@@ -22,7 +22,7 @@ function render() {
   if (rb) {
     const can = refillAvailable(52);
     rb.disabled = !can;
-    rb.textContent = can ? 'Take 500 free coins' : P.coins >= 52 ? 'You have enough to play' : `Next refill in ${refillText()}`;
+    rb.textContent = can ? `Top up to ${fmt(REFILL_COINS)} coins` : P.coins >= 52 ? 'You have enough to play' : `Next refill in ${refillText()}`;
     rb.classList.toggle('gold', can);
   }
   for (const card of $$('.table-card')) {

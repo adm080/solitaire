@@ -7,9 +7,10 @@ import { cardLabel } from '../engine/cards.js';
 import { Board, VIEWS } from '../render/board.js';
 import { BACK_THEMES } from '../render/cardart.js';
 import { FELT_THEMES } from '../render/table.js';
-import { sfx } from './sound.js';
+import { sfx, SOUND_PACKS, DEFAULT_SOUND_PACK, previewPack } from './sound.js';
 import { store } from '../site/store.js';
 import * as prof from '../site/profile.js';
+import { DAILY_CHALLENGE_BONUS } from '../site/economy.js';
 import { $, $$, modal, toast, flyCoins, floatText, fmt, esc, COIN_SVG, offerRefill, refillText } from '../site/shell.js';
 
 const ICON = {
@@ -504,7 +505,8 @@ export class GameController {
     let onLand = null;
     if (ev.toFound || ev.removedRuns) {
       const target = m.t === MOVE ? m.to : this.st.ix.found.find((f) => this.st.p[f].length) ?? -1;
-      onLand = () => { sfx.found(); if (target >= 0 && this.st?.specs[target]?.kind === 'found') this.board.sparkle(target); };
+      const rank = m.t === MOVE && ev.toFound ? this.topRank(m.to) : 0;
+      onLand = () => { sfx.found(rank); if (target >= 0 && this.st?.specs[target]?.kind === 'found') this.board.sparkle(target); };
     } else if (ev.recycled) sfx.shuffle();
     else if (m.t === STOCK) sfx.flip();
     else onLand = () => sfx.place();
@@ -513,6 +515,12 @@ export class GameController {
     this.syncEarnings(m);
     this.afterChange({});
     return ev;
+  }
+
+  /** Rank of the top card of a pile (for sound packs whose foundation notes climb with rank). */
+  topRank(p) {
+    const pile = this.st?.p[p];
+    return pile?.length ? this.st.cards[pile[pile.length - 1]].rank : 0;
   }
 
   isLegal(m) {
@@ -765,7 +773,8 @@ export class GameController {
       if (!m) { this.finishing = false; this.afterChange({}); return; }
       const ev = applyMove(this.st, m);
       const to = m.to;
-      this.board.sync(this.st, { fast: true, onLand: ev?.toFound ? () => { sfx.found(); this.board.sparkle(to); } : null });
+      const rank = ev?.toFound ? this.topRank(to) : 0;
+      this.board.sync(this.st, { fast: true, onLand: ev?.toFound ? () => { sfx.found(rank); this.board.sparkle(to); } : null });
       this.syncEarnings(m);
       this.renderHud();
       setTimeout(step, 85);
@@ -790,7 +799,7 @@ export class GameController {
     } else coinsWon = winReward(this.def);
     if (this.daily && !prof.dailyDone(this.daily)) {
       // the bonus is paid for today's challenge; earlier days still count towards the calendar
-      if (this.daily === dailyKey()) coinsWon += 150;
+      if (this.daily === dailyKey()) coinsWon += DAILY_CHALLENGE_BONUS;
       prof.markDaily(this.id, this.daily);
     }
     if (!this.usedUndo) prof.setFlag('no-undo');
@@ -942,7 +951,7 @@ export class GameController {
       { icon: ICON.dice, label: 'Random deal', sub: def.vegas ? `Buy in ${fmt(this.makeOpts().buyIn)} coins` : 'A fresh shuffle', fn: () => this.newGame({ kind: 'random' }) },
       ...(def.winnableCheck ? [{ icon: ICON.check, label: 'Winnable deal', sub: 'Verified by the solver', fn: () => this.newGame({ kind: 'winnable' }) }] : []),
       { icon: ICON.restart, label: 'Restart this deal', sub: def.vegas ? 'Costs a new buy-in' : 'Same cards, from the start', fn: () => this.newGame({ kind: 'restart' }) },
-      { icon: ICON.cal, label: 'Game of the Day', sub: prof.dailyDone() ? 'Completed today ✓' : '+150 bonus coins', fn: () => { this.params.daily = true; this.newGame({ kind: 'daily' }); } },
+      { icon: ICON.cal, label: 'Game of the Day', sub: prof.dailyDone() ? 'Completed today ✓' : `+${DAILY_CHALLENGE_BONUS} bonus coins`, fn: () => { this.params.daily = true; this.newGame({ kind: 'daily' }); } },
       { icon: ICON.hash, label: 'Play deal number…', sub: 'Replay or share a deal', fn: () => this.openDealMenu() },
       ...(def.winnableCheck ? [{ icon: ICON.search, label: 'Is this still winnable?', sub: 'Ask the solver', fn: () => this.checkWinnable() }] : []),
     ];
@@ -988,7 +997,7 @@ export class GameController {
       title: `How to play ${esc(this.def.short)}`,
       className: 'rules-modal',
       body: `<p>${esc(i.about || '')}</p><h3>Rules</h3><ul>${(i.rules || []).map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
-        <h3>Controls</h3><ul><li><b>Drag</b> cards, or <b>tap</b> a card to send it to the best spot.</li><li><b>Hint</b> uses a real solver and tells you exactly how many times to tap the stock.</li><li>Stuck? <b>Rewind</b> jumps back to the last position that can still be won.</li>
+        <h3>Controls</h3><ul><li>${this.settings.tapToMove || this.def.tapSelect ? '<b>Drag</b> cards, or <b>tap</b> a card to send it to the best spot.' : '<b>Drag</b> cards, or <b>tap</b> a card to pick it up, then tap where it should go.'}</li><li><b>Hint</b> uses a real solver and tells you exactly how many times to tap the stock.</li><li>Stuck? <b>Rewind</b> jumps back to the last position that can still be won.</li>
         <li>Keys: <kbd>Z</kbd> undo · <kbd>Y</kbd> redo · <kbd>H</kbd> hint · <kbd>Space</kbd> stock · <kbd>F</kbd> finish · <kbd>N</kbd> new game</li></ul>`,
       actions: [{ label: 'Play', cls: 'gold' }],
     });
@@ -998,12 +1007,19 @@ export class GameController {
     const s = prof.settings();
     const P = prof.profile();
     const root = document.body.dataset.root || '/';
-    const toggles = [
-      ['sound', 'Sound effects'], ['autoCollect', 'Auto-collect safe cards to foundations'], ['tapToMove', 'Tap a card to move it automatically'],
-      ['tilt', '3D tilted table'], ['bigIndex', 'Large, easy-read cards'], ['showTimer', 'Show the timer'], ['lowfx', 'Reduce effects (faster on old devices)'],
+    const toggle = ([k, l, hint]) => `<label class="toggle"><input type="checkbox" data-k="${k}" ${s[k] ? 'checked' : ''}><span class="sw"></span><span>${l}${hint ? `<small>${hint}</small>` : ''}</span></label>`;
+    const play = [
+      ['tapToMove', 'Tap a card to send it where it fits', 'Off: tap a card to pick it up, then tap where it goes.'],
+      ['autoCollect', 'Send cards to the foundations automatically', 'Off: you move every card home yourself.'],
     ];
+    const table = [['tilt', '3D tilted table'], ['bigIndex', 'Large, easy-read cards'], ['showTimer', 'Show the timer'], ['lowfx', 'Reduce effects (faster on old devices)']];
+    const curPack = s.soundPack || DEFAULT_SOUND_PACK;
+    const version = document.body.dataset.version;
     const body = document.createElement('div');
-    body.innerHTML = `<div class="toggles">${toggles.map(([k, l]) => `<label class="toggle"><input type="checkbox" data-k="${k}" ${s[k] ? 'checked' : ''}><span class="sw"></span><span>${l}</span></label>`).join('')}</div>
+    body.innerHTML = `<h3>Gameplay</h3><div class="toggles">${play.map(toggle).join('')}</div>
+      <h3>Sound</h3><div class="toggles">${toggle(['sound', 'Sound effects'])}</div>
+      <div class="pack-pills" role="radiogroup" aria-label="Sound style">${SOUND_PACKS.map((p) => `<button class="pack-pill ${p.id === curPack ? 'on' : ''}" data-pack="${p.id}" role="radio" aria-checked="${p.id === curPack}" title="${esc(p.desc)}"><b>${esc(p.name)}</b><small>${esc(p.desc)}</small></button>`).join('')}</div>
+      <h3>Table</h3><div class="toggles">${table.map(toggle).join('')}</div>
       <h3>Card back</h3><div class="swatches backs">${Object.entries(BACK_THEMES).map(([id, t]) => {
         const own = P.owned.backs.includes(id);
         return `<button class="swatch ${s.back === id ? 'on' : ''} ${own ? '' : 'locked'}" data-back="${id}" title="${esc(t.name)}${own ? '' : ' — in the shop'}" style="--a:${t.base};--b:${t.base2};--c:${t.accent}">${own ? '' : '🔒'}</button>`;
@@ -1012,7 +1028,8 @@ export class GameController {
         const own = P.owned.felts.includes(id);
         return `<button class="swatch felt ${s.felt === id ? 'on' : ''} ${own ? '' : 'locked'}" data-felt="${id}" title="${esc(t.name)}${own ? '' : ' — in the shop'}" style="--a:${t.felt};--b:${t.dark};--c:${t.line}">${own ? '' : '🔒'}</button>`;
       }).join('')}</div>
-      <p class="muted small">Unlock more card backs and felts in the <a href="${root}shop/">shop</a> with the coins you win.</p>`;
+      <p class="muted small">Unlock more card backs and felts in the <a href="${root}shop/">shop</a> with the coins you win.</p>
+      ${version ? `<p class="muted small version-line">Solitaire Lounge v${esc(version)}</p>` : ''}`;
     body.addEventListener('change', (e) => {
       const k = e.target.dataset.k;
       if (!k) return;
@@ -1020,6 +1037,15 @@ export class GameController {
       this.applySettings();
     });
     body.addEventListener('click', (e) => {
+      const pk = e.target.closest('.pack-pill');
+      if (pk) {
+        // choosing a sound style turns sound on, and plays a short sample of it
+        if (!prof.settings().sound) { prof.setSetting('sound', true); const cb = body.querySelector('[data-k="sound"]'); if (cb) cb.checked = true; }
+        prof.setSetting('soundPack', pk.dataset.pack);
+        pk.parentElement.querySelectorAll('.pack-pill').forEach((x) => { x.classList.toggle('on', x === pk); x.setAttribute('aria-checked', String(x === pk)); });
+        previewPack(pk.dataset.pack);
+        return;
+      }
       const b = e.target.closest('.swatch');
       if (!b) return;
       if (b.classList.contains('locked')) { location.href = `${root}shop/`; return; }

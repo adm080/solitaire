@@ -1,4 +1,5 @@
 // Registry of every game, grouped into families for navigation.
+import { winCoins } from '../site/economy.js';
 import klondikeGames from './klondike.js';
 import spiderGames from './spider.js';
 import freecellGames from './freecell.js';
@@ -50,5 +51,5 @@ export function familyOf(id) {
 
 /** Coins awarded for winning a non-Vegas game (scaled by difficulty). */
 export function winReward(def) {
-  return 20 + (def.difficulty || 2) * 15;
+  return winCoins(def.difficulty || 2);
 }

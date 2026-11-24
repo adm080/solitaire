@@ -1,0 +1,48 @@
+# Changelog
+
+Every released version is also a git tag (`v1.0.0`, `v1.1.0`, …), so any of them can be played again. See "Play an older version" in the README.
+
+## 1.2.0 (2026-11-24)
+
+**Keep the player thinking**
+- Tap-to-move is off by default. Tapping a card now picks it up; tap where it should go to put it there. Dragging works as before.
+- Auto-collect is off by default. Aces and the cards after them no longer jump to the foundations by themselves; you move every card home yourself.
+- Both are still in Settings → Gameplay for anyone who wants them back. A choice a player already made in Settings is kept.
+- The "Finish" button is unchanged: it still appears once every card is face up, and only acts when pressed.
+
+**Coins are earned by winning**
+| Source | Before | Now |
+| --- | --- | --- |
+| New player's bankroll | 1,000 | 300 |
+| Daily bonus (day 1 → day 7 of a streak) | 100 → 400 | 25 → 85 |
+| Free refill | up to 500, every 4 h | up to 100, every 12 h |
+| Level-up reward | 100 × level | 25 × level |
+| Daily challenge win | +150 | +50 |
+| Achievements | 100 – 5,000 | 40 – 2,000 (about 40% of before) |
+| Winning a regular game | 35 – 95 | 35 – 95 (unchanged) |
+| Vegas buy-ins and payouts | unchanged | unchanged |
+
+Existing balances are not touched. All of these numbers live in `assets/js/site/economy.js` (achievements in `profile.js`).
+
+**Sound packs**
+- Six sound styles to choose from in Settings → Sound: Soft felt, Real deck, Chimes, Arcade, Quiet and Classic (the old sounds, still the default until one is chosen).
+- In Soft felt, Chimes and Arcade, each card sent to a foundation plays a note that climbs with its rank, so building a pile from A to K plays a rising tune.
+- `tools/sound-lab/` plays every pack side by side, with a short sample game for each.
+- Fixed random loud clicks in delayed sounds (deal, shuffle and a few others): filter and volume now start at their real values instead of the browser defaults.
+
+**Other**
+- The Settings panel is grouped into Gameplay, Sound and Table, and opens at the top instead of scrolled to the Done button.
+- The version number is shown in the site footer and at the bottom of Settings.
+
+## 1.1.0 (2026-11-09 to 2026-11-24)
+
+- The card table no longer uses WebGL or Three.js: every card is its own bitmap moved by the browser's compositor, so it runs smoothly without a graphics card.
+- Live "Reduce effects" setting, win-cascade fix and a frame-rate benchmark (`tools/perf/`).
+- Hints no longer go round in circles or suggest taking a card straight back.
+- Windows desktop shortcut that starts the game in its own window (`tools/desktop/`).
+
+## 1.0.0 (2026-11-05)
+
+- Solitaire Lounge: 36 solitaire games on a 3D felt table (Three.js), with Vegas coin tables, daily challenges, XP levels, achievements and a shop.
+- Hints and "rewind to the last winnable move" from a real solver running in a Web Worker.
+- Performance work for slow devices and a `?fps=1` meter.

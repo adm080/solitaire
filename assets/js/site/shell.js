@@ -1,6 +1,7 @@
 // Site chrome shared by every page: header wallet & level, daily bonus, menus, modals, toasts, coin effects.
-import { profile, onProfile, levelInfo, dailyAvailable, claimDaily, dailyBonusAmount, nextDailyStreak, refillAvailable, claimRefill, refillWait, REFILL_COINS, checkAchievements } from './profile.js';
-import { sfx, setSoundEnabled } from '../ui/sound.js';
+import { profile, onProfile, levelInfo, dailyAvailable, claimDaily, dailyBonusAmount, nextDailyStreak, refillAvailable, claimRefill, refillWait, REFILL_COINS, REFILL_HOURS, checkAchievements } from './profile.js';
+import { sfx, setSoundEnabled, setSoundPack } from '../ui/sound.js';
+import { DAILY_CHALLENGE_BONUS, winCoins } from './economy.js';
 import { settings } from './profile.js';
 
 export const $ = (sel, root = document) => root.querySelector(sel);
@@ -61,7 +62,8 @@ export function modal({ title = '', body = '', actions = [], className = '', dis
   back.appendChild(box);
   document.body.appendChild(back);
   requestAnimationFrame(() => back.classList.add('show'));
-  setTimeout(() => (box.querySelector('.btn.gold') || box.querySelector('.btn'))?.focus(), 50);
+  // focus the main button without scrolling a tall dialog (Settings) to its bottom
+  setTimeout(() => (box.querySelector('.btn.gold') || box.querySelector('.btn'))?.focus({ preventScroll: true }), 50);
   return { close, el: box, body: bodyEl };
 }
 
@@ -190,8 +192,8 @@ export function offerRefill(min = 52) {
   if (refillAvailable(min)) {
     modal({
       title: 'The house is on us',
-      body: `<p class="center">You're running low. Take <b>${fmt(REFILL_COINS)}</b> free coins and get back to the tables.</p>`,
-      actions: [{ label: `Take ${fmt(REFILL_COINS)} coins`, cls: 'gold big', onClick: (b) => { const r = b.getBoundingClientRect(); const n = claimRefill(); if (n) flyCoins(r.left + r.width / 2, r.top, n); } }],
+      body: `<p class="center">You're running low. The house will top your bankroll up to <b>${fmt(REFILL_COINS)}</b> coins, once every ${REFILL_HOURS} hours.</p>`,
+      actions: [{ label: `Top up to ${fmt(REFILL_COINS)} coins`, cls: 'gold big', onClick: (b) => { const r = b.getBoundingClientRect(); const n = claimRefill(); if (n) flyCoins(r.left + r.width / 2, r.top, n); } }],
     });
     return true;
   }
@@ -236,10 +238,10 @@ function bindMenus() {
         <p class="center muted">Level ${li.level} · ${fmt(li.into)}/${fmt(li.need)} XP to level ${li.level + 1}</p>
         <ul class="earn-list">
           <li><b>Daily bonus</b> — up to ${fmt(dailyBonusAmount(6))} coins for a 7-day streak</li>
-          <li><b>Win any game</b> — 35 to 95 coins, more for harder games</li>
+          <li><b>Win any game</b> — ${fmt(winCoins(1))} to ${fmt(winCoins(5))} coins, more for harder games</li>
           <li><b>Vegas tables</b> — buy in and get paid for every card</li>
-          <li><b>Daily challenge</b> — 150 bonus coins</li>
-          <li><b>Achievements & level-ups</b> — big one-off rewards</li>
+          <li><b>Daily challenge</b> — ${fmt(DAILY_CHALLENGE_BONUS)} bonus coins</li>
+          <li><b>Achievements & level-ups</b> — one-off rewards</li>
         </ul>`,
       actions: [{ label: 'Play Vegas', cls: 'gold', onClick: () => { location.href = document.body.dataset.root + 'casino/'; } }, { label: 'Shop', onClick: () => { location.href = document.body.dataset.root + 'shop/'; } }],
     });
@@ -252,6 +254,7 @@ export function initShell() {
   if (inited) return;
   inited = true;
   setSoundEnabled(settings().sound);
+  setSoundPack(settings().soundPack);
   renderWallet(false);
   bindMenus();
   onProfile((P, evt) => {
@@ -265,6 +268,7 @@ export function initShell() {
       toast(`<b>Level ${l.level}!</b> +${fmt(evt.levelUps.reduce((a, b) => a + b.coins, 0))} coins`, { kind: 'gold', ms: 4200, icon: '<span class="toast-ico">⭐</span>' });
     }
     if (evt?.type === 'settings' && evt.key === 'sound') setSoundEnabled(evt.value);
+    if (evt?.type === 'settings' && evt.key === 'soundPack') setSoundPack(evt.value);
   });
   checkAchievements();
   // gentle nudge for the daily bonus

@@ -1,10 +1,9 @@
 // Player profile: coin wallet, daily bonus, refills, XP & levels, per-game stats, achievements, owned items.
 import { store } from './store.js';
 import { dailyKey } from '../engine/rng.js';
+import { START_COINS, REFILL_COINS, REFILL_HOURS, DAILY_BONUS_BASE, DAILY_BONUS_STEP, DAILY_BONUS_MAX_DAYS, LEVEL_REWARD } from './economy.js';
 
-export const START_COINS = 1000;
-export const REFILL_COINS = 500;
-export const REFILL_HOURS = 4;
+export { START_COINS, REFILL_COINS, REFILL_HOURS };
 
 const listeners = new Set();
 const DEFAULT = () => ({
@@ -48,7 +47,7 @@ export function spendCoins(n, reason = '') {
 
 // ---------------------------------------------------------------- daily bonus
 const dayDiff = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 86400000);
-export function dailyBonusAmount(streak = P.dailyStreak) { return 100 + 50 * Math.min(6, streak); }
+export function dailyBonusAmount(streak = P.dailyStreak) { return DAILY_BONUS_BASE + DAILY_BONUS_STEP * Math.min(DAILY_BONUS_MAX_DAYS, streak); }
 export function dailyAvailable() { return P.lastDaily !== dailyKey(); }
 export function nextDailyStreak() {
   if (!P.lastDaily) return 0;
@@ -94,7 +93,7 @@ export function addXP(n) {
   save();
   const after = levelInfo().level;
   const rewards = [];
-  for (let lv = before + 1; lv <= after; lv++) { const r = 100 * lv; addCoins(r, 'level'); rewards.push({ level: lv, coins: r }); }
+  for (let lv = before + 1; lv <= after; lv++) { const r = LEVEL_REWARD * lv; addCoins(r, 'level'); rewards.push({ level: lv, coins: r }); }
   emit({ type: 'xp', levelUps: rewards });
   return rewards;
 }
@@ -174,24 +173,24 @@ export function dailyChallengeStreak() {
 
 // ---------------------------------------------------------------- achievements
 export const ACHIEVEMENTS = [
-  { id: 'first-win', name: 'First Victory', desc: 'Win your first game.', coins: 100, test: (t) => t.won >= 1 },
-  { id: 'win-10', name: 'Regular', desc: 'Win 10 games.', coins: 250, test: (t) => t.won >= 10 },
-  { id: 'win-50', name: 'Card Shark', desc: 'Win 50 games.', coins: 750, test: (t) => t.won >= 50 },
-  { id: 'win-200', name: 'Legend of the Felt', desc: 'Win 200 games.', coins: 3000, test: (t) => t.won >= 200 },
-  { id: 'streak-3', name: 'Hot Streak', desc: 'Win 3 games of the same kind in a row.', coins: 150, test: (t) => t.bestStreak >= 3 },
-  { id: 'streak-10', name: 'Unstoppable', desc: 'Win 10 in a row.', coins: 1000, test: (t) => t.bestStreak >= 10 },
-  { id: 'explorer-5', name: 'Explorer', desc: 'Win 5 different games.', coins: 300, test: (t) => t.games >= 5 },
-  { id: 'explorer-15', name: 'Connoisseur', desc: 'Win 15 different games.', coins: 1200, test: (t) => t.games >= 15 },
-  { id: 'explorer-30', name: 'Grand Tour', desc: 'Win 30 different games.', coins: 5000, test: (t) => t.games >= 30 },
-  { id: 'daily-1', name: 'Daily Player', desc: 'Complete a daily challenge.', coins: 100, test: (t, x) => x.daily >= 1 },
-  { id: 'daily-7', name: 'Week of Wins', desc: 'Complete 7 daily challenges.', coins: 700, test: (t, x) => x.daily >= 7 },
-  { id: 'bonus-7', name: 'Loyal Regular', desc: 'Claim the daily bonus 7 days in a row.', coins: 500, test: (t, x) => x.p.dailyStreak >= 6 },
-  { id: 'vegas-win', name: 'Beat the House', desc: 'Clear a Vegas table.', coins: 200, test: (t, x) => !!x.flags['vegas-win'] },
-  { id: 'high-roller', name: 'High Roller', desc: 'Win at a High roller or Diamond room table.', coins: 1000, test: (t, x) => !!x.flags['high-roller'] },
-  { id: 'no-undo', name: 'No Regrets', desc: 'Win a game without using Undo.', coins: 200, test: (t, x) => !!x.flags['no-undo'] },
-  { id: 'speedster', name: 'Speedster', desc: 'Win Klondike in under 3 minutes.', coins: 300, test: (t, x) => !!x.flags.speedster },
-  { id: 'spider-4', name: 'Arachnologist', desc: 'Win Spider with four suits.', coins: 1500, test: (t, x) => !!x.flags['spider-4'] },
-  { id: 'collector', name: 'Collector', desc: 'Buy something in the shop.', coins: 100, test: (t, x) => (x.p.owned.backs.length + x.p.owned.felts.length) > 4 },
+  { id: 'first-win', name: 'First Victory', desc: 'Win your first game.', coins: 50, test: (t) => t.won >= 1 },
+  { id: 'win-10', name: 'Regular', desc: 'Win 10 games.', coins: 100, test: (t) => t.won >= 10 },
+  { id: 'win-50', name: 'Card Shark', desc: 'Win 50 games.', coins: 300, test: (t) => t.won >= 50 },
+  { id: 'win-200', name: 'Legend of the Felt', desc: 'Win 200 games.', coins: 1200, test: (t) => t.won >= 200 },
+  { id: 'streak-3', name: 'Hot Streak', desc: 'Win 3 games of the same kind in a row.', coins: 60, test: (t) => t.bestStreak >= 3 },
+  { id: 'streak-10', name: 'Unstoppable', desc: 'Win 10 in a row.', coins: 400, test: (t) => t.bestStreak >= 10 },
+  { id: 'explorer-5', name: 'Explorer', desc: 'Win 5 different games.', coins: 120, test: (t) => t.games >= 5 },
+  { id: 'explorer-15', name: 'Connoisseur', desc: 'Win 15 different games.', coins: 500, test: (t) => t.games >= 15 },
+  { id: 'explorer-30', name: 'Grand Tour', desc: 'Win 30 different games.', coins: 2000, test: (t) => t.games >= 30 },
+  { id: 'daily-1', name: 'Daily Player', desc: 'Complete a daily challenge.', coins: 40, test: (t, x) => x.daily >= 1 },
+  { id: 'daily-7', name: 'Week of Wins', desc: 'Complete 7 daily challenges.', coins: 250, test: (t, x) => x.daily >= 7 },
+  { id: 'bonus-7', name: 'Loyal Regular', desc: 'Claim the daily bonus 7 days in a row.', coins: 150, test: (t, x) => x.p.dailyStreak >= 6 },
+  { id: 'vegas-win', name: 'Beat the House', desc: 'Clear a Vegas table.', coins: 80, test: (t, x) => !!x.flags['vegas-win'] },
+  { id: 'high-roller', name: 'High Roller', desc: 'Win at a High roller or Diamond room table.', coins: 400, test: (t, x) => !!x.flags['high-roller'] },
+  { id: 'no-undo', name: 'No Regrets', desc: 'Win a game without using Undo.', coins: 80, test: (t, x) => !!x.flags['no-undo'] },
+  { id: 'speedster', name: 'Speedster', desc: 'Win Klondike in under 3 minutes.', coins: 120, test: (t, x) => !!x.flags.speedster },
+  { id: 'spider-4', name: 'Arachnologist', desc: 'Win Spider with four suits.', coins: 600, test: (t, x) => !!x.flags['spider-4'] },
+  { id: 'collector', name: 'Collector', desc: 'Buy something in the shop.', coins: 40, test: (t, x) => (x.p.owned.backs.length + x.p.owned.felts.length) > 4 },
 ];
 
 export function setFlag(f) {
@@ -220,7 +219,8 @@ export function checkAchievements() {
 }
 
 // ---------------------------------------------------------------- settings
-const DEFAULT_SETTINGS = { sound: true, autoCollect: true, tapToMove: true, tilt: true, bigIndex: false, lowfx: false, showTimer: true, back: 'royal', felt: 'green', leftHanded: false, view: 'play' };
+// tapToMove and autoCollect are off by default since v1.2.0: the player places every card themselves.
+const DEFAULT_SETTINGS = { sound: true, soundPack: null, autoCollect: false, tapToMove: false, tilt: true, bigIndex: false, lowfx: false, showTimer: true, back: 'royal', felt: 'green', leftHanded: false, view: 'play' };
 export function settings() { return { ...DEFAULT_SETTINGS, ...store.get('settings', {}) }; }
 export function setSetting(k, v) {
   store.update('settings', (s) => ({ ...(s || {}), [k]: v }), {});

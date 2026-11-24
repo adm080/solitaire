@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Sound Lab · Solitaire Lounge</title>
+<style>
+  :root { --bg: #0d1a13; --panel: #14261c; --line: rgba(255,255,255,.12); --text: #f3efe2; --muted: #a9b5ab; --gold: #e9bf4a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { margin: 0 0 4px; font-size: 26px; }
+  p.lead { margin: 0 0 18px; color: var(--muted); max-width: 70ch; }
+  .packs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .pack { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .pack.on { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(233,191,74,.25); }
+  .pack h2 { margin: 0; font-size: 18px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .pack h2 small { font-size: 12px; color: var(--gold); font-weight: 600; }
+  .pack p { margin: 0; color: var(--muted); font-size: 13.5px; }
+  .row { display: flex; gap: 8px; }
+  button { font: inherit; color: inherit; cursor: pointer; border-radius: 10px; border: 1px solid var(--line); background: rgba(255,255,255,.06); padding: 8px 10px; }
+  button:hover { background: rgba(255,255,255,.12); }
+  button.gold { background: var(--gold); color: #241a02; border-color: transparent; font-weight: 700; }
+  button.big { flex: 1; }
+  .events { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .events button { font-size: 12.5px; padding: 6px 4px; }
+  footer { margin-top: 24px; color: var(--muted); font-size: 13px; }
+  a { color: var(--gold); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sound Lab</h1>
+  <p class="lead">Every sound pack in the game, side by side. <b>Play a sample game</b> runs a short sequence: shuffle, deal, a few moves, cards sent home and a win. The single buttons play one sound. <b>Use in game</b> saves your choice for this browser; you can also change it later in the game under Settings → Sound.</p>
+  <div class="packs"></div>
+  <footer>Open this page from the same address you play on (for example <code>http://localhost:8080/tools/sound-lab/</code>) so “Use in game” reaches your saved settings.</footer>
+</main>
+<script type="module">
+  import { SOUND_PACKS, DEFAULT_SOUND_PACK, playFrom, setSoundEnabled } from '../../assets/js/ui/sound.js';
+  import { settings, setSetting } from '../../assets/js/site/profile.js';
+
+  setSoundEnabled(true);
+  const EVENTS = [
+    ['pick', 'Pick up'], ['place', 'Put down'], ['flip', 'Flip'],
+    ['deal', 'Deal'], ['shuffle', 'Shuffle'], ['foundRun', 'A → K home'],
+    ['invalid', 'Not allowed'], ['undo', 'Undo'], ['hint', 'Hint'],
+    ['coin', 'Coin'], ['levelUp', 'Level up'], ['stuck', 'No moves'],
+    ['win', 'Win'],
+  ];
+  const timers = [];
+  const later = (ms, fn) => timers.push(setTimeout(fn, ms));
+  const stopAll = () => { while (timers.length) clearTimeout(timers.pop()); };
+
+  function play(pack, ev) {
+    stopAll();
+    if (ev === 'foundRun') { for (let r = 1; r <= 13; r++) later((r - 1) * 170, () => playFrom(pack, 'found', r)); return; }
+    playFrom(pack, ev);
+  }
+  function sample(pack) {
+    stopAll();
+    const seq = [
+      [0, 'shuffle'], [450, 'deal'], [1100, 'pick'], [1300, 'place'], [1550, 'flip'],
+      [1900, 'found', 1], [2200, 'pick'], [2380, 'place'], [2700, 'invalid'], [3000, 'undo'],
+      [3350, 'found', 2], [3600, 'found', 3], [3850, 'found', 4], [4150, 'hint'], [4600, 'coin'], [5000, 'win'],
+    ];
+    for (const [ms, ev, rank] of seq) later(ms, () => playFrom(pack, ev, rank));
+  }
+
+  const root = document.querySelector('.packs');
+  function render() {
+    const cur = settings().soundPack || DEFAULT_SOUND_PACK;
+    root.innerHTML = SOUND_PACKS.map((p) => `
+      <section class="pack ${p.id === cur ? 'on' : ''}" data-pack="${p.id}">
+        <h2>${p.name}${p.id === cur ? '<small>In use</small>' : ''}</h2>
+        <p>${p.desc}</p>
+        <div class="row"><button class="gold big" data-sample>▶ Play a sample game</button><button data-use>${p.id === cur ? '✓ In use' : 'Use in game'}</button></div>
+        <div class="events">${EVENTS.map(([k, l]) => `<button data-ev="${k}">${l}</button>`).join('')}</div>
+      </section>`).join('');
+  }
+  root.addEventListener('click', (e) => {
+    const box = e.target.closest('[data-pack]');
+    if (!box) return;
+    const pack = box.dataset.pack;
+    if (e.target.closest('[data-sample]')) sample(pack);
+    else if (e.target.closest('[data-use]')) { setSetting('soundPack', pack); render(); playFrom(pack, 'coin'); }
+    else { const b = e.target.closest('[data-ev]'); if (b) play(pack, b.dataset.ev); }
+  });
+  render();
+</script>
+</body>
+</html>

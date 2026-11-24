@@ -3,6 +3,7 @@ import { dailyHistory, dailyChallengeStreak, onProfile } from '../site/profile.j
 import { GAMES } from '../games/index.js';
 import { dailyGame } from '../site/daily.js';
 import { dailyKey } from '../engine/rng.js';
+import { DAILY_CHALLENGE_BONUS } from '../site/economy.js';
 
 initShell();
 const root = document.body.dataset.root;
@@ -15,7 +16,7 @@ function render() {
   $('.today-desc').textContent = g.info.tagline;
   $('.today-play').href = `${root}games/${g.id}/?daily=${today}`;
   const done = hist[today];
-  $('.today-status').textContent = done ? '✓ Completed today — you earned your 150 bonus coins.' : 'Not played yet today.';
+  $('.today-status').textContent = done ? `✓ Completed today — you earned your ${DAILY_CHALLENGE_BONUS} bonus coins.` : 'Not played yet today.';
   if (done) $('.today-play').textContent = 'Play again';
   const streak = dailyChallengeStreak();
   $('.streak-line').innerHTML = streak ? `🔥 <b>${streak}-day</b> challenge streak` : 'Win today’s deal to start a streak.';

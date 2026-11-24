@@ -5,6 +5,7 @@ import { renderCardCanvas } from '../render/cardart.js';
 import { GAMES } from '../games/index.js';
 import { store } from '../site/store.js';
 import { dailyGame } from '../site/daily.js';
+import { DAILY_CHALLENGE_BONUS } from '../site/economy.js';
 
 initShell();
 drawAllThumbs();
@@ -53,7 +54,7 @@ const dg = GAMES[dailyGame()];
 const dn = $('.daily-name');
 if (dn && dg) {
   dn.textContent = dg.short;
-  $('.daily-desc').textContent = dailyDone() ? 'Completed today — come back tomorrow for a new deal.' : `${dg.info.tagline} Win it for 150 bonus coins.`;
+  $('.daily-desc').textContent = dailyDone() ? 'Completed today — come back tomorrow for a new deal.' : `${dg.info.tagline} Win it for ${DAILY_CHALLENGE_BONUS} bonus coins.`;
   $('.daily-play').href = `${root}games/${dg.id}/?daily=1`;
   if (dailyDone()) $('.daily-play').textContent = 'Play again';
 }
