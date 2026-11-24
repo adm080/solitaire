@@ -45,6 +45,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=ROOT, **kwargs)
 
+    def end_headers(self):
+        # Without this, Chrome guesses how long to keep each file and can show an old
+        # version of the game (or an old script next to a new one) for hours after an
+        # update. "no-cache" still caches, but checks with this server every time, so
+        # the window always shows the version that is in the folder.
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def log_message(self, *args):
         pass  # pythonw has no console to write to
 

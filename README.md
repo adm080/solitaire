@@ -12,7 +12,7 @@ python3 -m http.server 8080
 
 Then open http://localhost:8080.
 
-On Windows you can put a "Solitaire Lounge" icon on the desktop instead. Double-clicking it starts the server in the background (no console window) and opens the game in its own Chrome or Edge window:
+On Windows you can put a "Solitaire Lounge" icon on the desktop instead. Double-clicking it starts the server in the background (no console window) and opens the game in its own Chrome or Edge window. It always shows the version that is in this folder (the one in the footer):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\desktop\install-shortcut.ps1
