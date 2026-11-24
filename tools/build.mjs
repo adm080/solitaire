@@ -1,5 +1,5 @@
 // Static site generator: writes every HTML page from the game registry. Run: node tools/build.mjs
-import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ALL_GAMES, GAMES, FAMILIES, familyOf, winReward } from '../assets/js/games/index.js';
@@ -9,6 +9,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SITE = 'Solitaire Lounge';
 const ORIGIN = process.env.SITE_ORIGIN || 'https://solitaire-lounge.example';
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+// Every script under assets/js gets a new address with each version (see importMap), so a browser
+// can never mix code it kept from an older version with the new pages.
+const MODULES = readdirSync(join(ROOT, 'assets/js'), { recursive: true }).map((f) => f.replaceAll('\\', '/')).filter((f) => f.endsWith('.js')).sort();
+const importMap = (root) => `<script type="importmap">${JSON.stringify({ imports: Object.fromEntries(MODULES.map((m) => [`${root}assets/js/${m}`, `${root}assets/js/${m}?v=${VERSION}`])) })}</script>`;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 function write(rel, html) {
@@ -64,6 +68,7 @@ function page({ root, title, desc, body, script, active = '', canonical = '', bo
 <html lang="en">
 <head>
 <meta charset="utf-8">
+${importMap(root)}
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(desc)}">

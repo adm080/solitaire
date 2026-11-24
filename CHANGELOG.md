@@ -2,6 +2,11 @@
 
 Every released version is also a git tag (`v1.0.0`, `v1.1.0`, …), so any of them can be played again. See "Play an older version" in the README.
 
+## 1.2.3 (2026-11-24)
+
+- Fixed: after an update the page could show the new version number while still running the old game code (old sounds, old settings), because the browser kept its copies of scripts whose addresses never changed. Every page now carries an import map that gives each script a new address per version (`sound.js?v=1.2.3`), so old copies can't be reused. The solver worker is versioned the same way.
+- Desktop icon: each launch opens a fresh address and the server answers it by clearing the browser's cached files for the game (`Clear-Site-Data: "cache"`). Coins, settings and saved games are not touched.
+
 ## 1.2.2 (2026-11-24)
 
 - **Real deck** is the default sound style (it was Classic) and is listed first in Settings → Sound. Anyone who already picked a style keeps their pick.

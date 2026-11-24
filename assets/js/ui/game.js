@@ -45,7 +45,8 @@ class SolverClient {
   }
   boot() {
     try {
-      this.w = new Worker(new URL('../engine/worker.js', import.meta.url), { type: 'module' });
+      // versioned like the page's own scripts, so an update never runs an old solver
+      this.w = new Worker(new URL(`../engine/worker.js?v=${document.body.dataset.version || ''}`, import.meta.url), { type: 'module' });
       this.w.onmessage = (e) => {
         const { id, progress, result, error } = e.data;
         const p = this.pending.get(id);

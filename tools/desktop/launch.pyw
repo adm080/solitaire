@@ -18,6 +18,8 @@ import socket
 import subprocess
 import sys
 import threading
+import time
+import urllib.parse
 import urllib.request
 import webbrowser
 
@@ -51,6 +53,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # update. "no-cache" still caches, but checks with this server every time, so
         # the window always shows the version that is in the folder.
         self.send_header("Cache-Control", "no-cache")
+        # The launcher opens /?launch=<time>, a new address every time, so this request
+        # always reaches the server even if Chrome still holds files it guessed it could
+        # keep. It tells Chrome to drop every file it cached from this address. Only
+        # the cache: coins, settings and saved games are kept.
+        if "launch=" in urllib.parse.urlsplit(self.path).query:
+            self.send_header("Clear-Site-Data", '"cache"')
         super().end_headers()
 
     def log_message(self, *args):
@@ -104,16 +112,21 @@ def open_window(url):
         webbrowser.open(url)
 
 
+def start_url(port):
+    # a fresh address each launch: the server answers it by clearing Chrome's cached copies
+    return f"http://localhost:{port}/?launch={int(time.time())}"
+
+
 def main():
     for port in PORTS:
         if serving_solitaire(port):
-            open_window(f"http://localhost:{port}/")
+            open_window(start_url(port))
             return
         try:
             server = Server(("127.0.0.1", port), Handler)
         except OSError:
             continue  # port taken by something else
-        threading.Timer(0.2, open_window, [f"http://localhost:{port}/"]).start()
+        threading.Timer(0.2, open_window, [start_url(port)]).start()
         server.serve_forever()
         return
     ports = ", ".join(map(str, PORTS))
